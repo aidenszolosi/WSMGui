@@ -1,3 +1,13 @@
+## WSMGui development snapshot
+
+WSMGui is a desktop-first fork of [WSM v0.2.6](https://github.com/mxhm11cr/WSM/releases/tag/v0.2.6). The prototype shows the macOS guest's full display in one native Windows window and retains WSM's startup-selectable Seamless mode. [Microsoft WSLg](https://github.com/microsoft/wslg) is a reference for integrating guest GUI apps with the Windows desktop. WSMGui uses WSM's QEMU, Reims and DirectComposition stack.
+
+- [Development log](docs/DEVELOPMENT_LOG.md) and [changelog](CHANGELOG.md)
+- [Architecture](docs/ARCHITECTURE.md), [upstream pins and licensing](docs/UPSTREAM.md), and [roadmap](docs/ROADMAP.md)
+- [Build instructions](docs/BUILDING.md), [testing and verification](docs/TESTING.md), and [known issues](docs/KNOWN_ISSUES.md)
+
+The page below is the upstream WSM README. Its installer, support channels, demos, and performance claims describe upstream WSM.
+
 <p align="center"><img src="assets/branding/wsm-icon.png" width="128" alt="WSM icon"></p>
 <h1 align="center">WSM</h1>
 <p align="center"><strong>Windows Subsystem for macOS</strong><br>Like WSL — but for macOS apps.</p>
