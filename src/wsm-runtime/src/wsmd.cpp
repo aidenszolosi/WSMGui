@@ -320,7 +320,9 @@ bool is_native_reims_window(HWND h, DWORD target_pid) {
     wchar_t cls[64]{};
     GetClassNameW(h, cls, 64);
     if (wcscmp(cls, L"IME") == 0 || wcscmp(cls, L"MSCTFIME UI") == 0) return false;
-    return (GetWindowLongW(h, GWL_STYLE) & WS_CAPTION) != 0 || GetWindowTextLengthW(h) > 0;
+    wchar_t title[128]{};
+    const int len = GetWindowTextW(h, title, 128);
+    return len >= 10 && wcsncmp(title, L"Reims vGPU", 10) == 0;
 }
 
 bool has_visible_native_reims_window(uint32_t qemu_pid) {
@@ -1335,7 +1337,21 @@ int main() {
                 streamer.set_desktop_input_paused(false);
                 if (native_reims_renderer) {
                     const auto rt = runtime.status();
-                    if (rt.pid) set_native_reims_window_visible(rt.pid, true);
+                    if (rt.pid && !set_native_reims_window_visible(rt.pid, true)) {
+                        const uint32_t target_pid = rt.pid;
+                        std::thread([target_pid] {
+                            for (int i = 0; i < 60 && g_running.load(); ++i) {
+                                Sleep(250);
+                                HANDLE ph = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, target_pid);
+                                if (!ph) break;
+                                DWORD code = 0;
+                                const bool alive = GetExitCodeProcess(ph, &code) && code == STILL_ACTIVE;
+                                CloseHandle(ph);
+                                if (!alive) break;
+                                if (set_native_reims_window_visible(target_pid, true)) break;
+                            }
+                        }).detach();
+                    }
                     streamer.open_desktop();
                 } else if (!streamer.open_desktop()) {
                     start_error = "The desktop viewer could not start.";
