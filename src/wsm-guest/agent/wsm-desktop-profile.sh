@@ -22,7 +22,7 @@ remember_and_clear() {
     domain=$1 name=$2 type=$3 original=$4
     current=$(defaults read "$domain" "$name" 2>/dev/null) || return 0
     case "$type:$original:$current" in
-        bool:true:1|bool:false:0|float:86400:86400|float:86400:86400.0|float:0:0|float:0:0.0) ;;
+        bool:true:1|bool:true:true|bool:false:0|bool:false:false|float:86400:86400|float:86400:86400.0|float:0:0|float:0:0.0|float:0.001:0.001|float:0.001:0.0010|string:scale:scale|int:1:1) ;;
         *) return 0 ;;
     esac
     touch "$state/$domain.$name"
@@ -46,6 +46,41 @@ dock_keys() {
     "$1" com.apple.dock no-bouncing bool true
     "$1" com.apple.dock launchanim bool false
     "$1" com.apple.dock autohide-delay float 86400
+}
+
+desktop_ux_v2_keys() {
+    "$1" NSGlobalDomain NSAutomaticWindowAnimationsEnabled bool false
+    "$1" NSGlobalDomain NSWindowResizeTime float 0.001
+    "$1" com.apple.WindowManager StandardHideWidgets bool true
+    "$1" com.apple.WindowManager StageManagerHideWidgets bool true
+    "$1" com.apple.WindowManager EnableStandardClickToShowDesktop bool false
+    "$1" com.apple.WindowManager EnableTilingByEdgeDrag bool false
+    "$1" com.apple.WindowManager EnableTopTilingByEdgeDrag bool false
+    "$1" com.apple.WindowManager EnableTilingOptionAccelerator bool false
+    "$1" com.apple.dock mineffect string scale
+    "$1" com.apple.dock show-recents bool false
+}
+
+restore_desktop_agents() {
+    uid=$(id -u)
+    disabled=$(launchctl print-disabled "gui/$uid" 2>/dev/null || true)
+    for job in com.apple.notificationcenterui.agent com.apple.chronod; do
+        if printf '%s\n' "$disabled" | grep -q "\"$job\" => disabled"; then
+            touch "$state/launchd.$job"
+            launchctl enable "gui/$uid/$job" 2>/dev/null || true
+            launchctl kickstart -k "gui/$uid/$job" 2>/dev/null || true
+        fi
+    done
+}
+
+rollback_desktop_agents() {
+    uid=$(id -u)
+    for job in com.apple.notificationcenterui.agent com.apple.chronod; do
+        if [ -f "$state/launchd.$job" ]; then
+            launchctl disable "gui/$uid/$job" 2>/dev/null || true
+            rm -f "$state/launchd.$job"
+        fi
+    done
 }
 
 restart_finder() {
@@ -128,17 +163,34 @@ case "$1" in
             fi
             touch "$state/applied"
         fi
+        if [ ! -f "$state/v2-applied" ]; then
+            if [ -f "$state/wsm-dock" ] || [ -f /Library/WSM/trim-version ]; then
+                desktop_ux_v2_keys remember_and_clear
+                restore_desktop_agents
+                if [ -f "$state/com.apple.dock.mineffect" ] || [ -f "$state/com.apple.dock.show-recents" ]; then
+                    killall Dock 2>/dev/null || true
+                fi
+                if [ -f "$state/com.apple.WindowManager.StandardHideWidgets" ] || \
+                   [ -f "$state/com.apple.WindowManager.EnableTilingByEdgeDrag" ]; then
+                    killall WindowManager 2>/dev/null || true
+                fi
+            fi
+            touch "$state/v2-applied"
+        fi
         desktop_wallpaper apply
         ;;
     rollback)
         [ -d "$state" ] && [ ! -f "$state/rolled-back" ] || exit 0
         dock_keys restore_key
+        desktop_ux_v2_keys restore_key
+        rollback_desktop_agents
         restore_key com.apple.finder CreateDesktop bool false
-        killall Dock 2>/dev/null || true
+        killall Dock WindowManager 2>/dev/null || true
         restart_finder
         if [ -f "$state/wallpaper-applied" ]; then
             desktop_wallpaper rollback
         fi
+        rm -f "$state/v2-applied"
         touch "$state/rolled-back"
         ;;
 esac
