@@ -319,7 +319,7 @@ bool is_native_reims_window(HWND h, DWORD target_pid) {
     if (pid != target_pid || GetWindow(h, GW_OWNER) != nullptr) return false;
     wchar_t cls[64]{};
     GetClassNameW(h, cls, 64);
-    if (wcscmp(cls, L"IME") == 0 || wcscmp(cls, L"MSCTFIME UI") == 0) return false;
+    if (wcscmp(cls, L"SDL_app") != 0) return false;
     wchar_t title[128]{};
     const int len = GetWindowTextW(h, title, 128);
     return len >= 10 && wcsncmp(title, L"Reims vGPU", 10) == 0;
@@ -345,13 +345,18 @@ bool set_native_reims_window_visible(uint32_t qemu_pid, bool show) {
     EnumWindows([](HWND h, LPARAM l) -> BOOL {
         auto* s = reinterpret_cast<State*>(l);
         if (!is_native_reims_window(h, s->pid)) return TRUE;
-        s->found = true;
         if (s->show) {
             ShowWindow(h, IsIconic(h) ? SW_RESTORE : SW_SHOW);
+            if (!IsWindowVisible(h)) {
+                ShowWindowAsync(h, SW_SHOWNORMAL);
+                SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            }
             SetForegroundWindow(h);
+            if (IsWindowVisible(h)) s->found = true;
         } else {
             // Reims pauses swapchain rendering while hidden and resumes on show.
             ShowWindow(h, SW_HIDE);
+            if (!IsWindowVisible(h)) s->found = true;
         }
         return TRUE;
     }, reinterpret_cast<LPARAM>(&state));
@@ -1340,7 +1345,7 @@ int main() {
                     if (rt.pid && !set_native_reims_window_visible(rt.pid, true)) {
                         const uint32_t target_pid = rt.pid;
                         std::thread([target_pid] {
-                            for (int i = 0; i < 60 && g_running.load(); ++i) {
+                            for (int i = 0; i < 180 && g_running.load(); ++i) {
                                 Sleep(250);
                                 HANDLE ph = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, target_pid);
                                 if (!ph) break;
