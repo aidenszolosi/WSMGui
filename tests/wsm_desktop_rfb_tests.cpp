@@ -27,6 +27,7 @@ using wsm::runtime::WindowStreamer;
 using Bytes = std::vector<uint8_t>;
 
 constexpr uint32_t kDesktopSize = 0xffffff21u;
+constexpr uint32_t kAlphaCursor = 0xfffffec6u;
 constexpr std::string_view kVersion = "RFB 003.008\n";
 constexpr std::array<uint8_t, 16> kPixelFormat{32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0};
 
@@ -150,13 +151,16 @@ Socket accept_client(SOCKET listener, uint16_t width, uint16_t height) {
     const auto encodings = receive_bytes(socket, 4 * count);
     bool accepts_raw = false;
     bool accepts_resize = false;
+    bool accepts_cursor = false;
     for (size_t index = 0; index < encodings.size(); index += 4) {
         uint32_t encoding = 0;
         for (size_t byte = 0; byte < 4; ++byte) encoding = (encoding << 8) | encodings[index + byte];
         accepts_raw |= encoding == 0;
         accepts_resize |= encoding == kDesktopSize;
+        accepts_cursor |= encoding == kAlphaCursor;
     }
-    require(accepts_raw && accepts_resize, "Client did not advertise Raw and DesktopSize support");
+    require(accepts_raw && accepts_resize && accepts_cursor,
+            "Client did not advertise Raw, DesktopSize, and AlphaCursor support");
     expect_request(socket, false, width, height);
     return client;
 }
@@ -174,6 +178,21 @@ void send_rect(SOCKET socket, uint16_t x, uint16_t y, uint16_t width, uint16_t h
         update.reserve(update.size() + pixels * color.size());
         for (size_t pixel = 0; pixel < pixels; ++pixel) update.insert(update.end(), color.begin(), color.end());
     }
+    send_bytes(socket, update);
+}
+
+void send_alpha_cursor(SOCKET socket, uint16_t hot_x, uint16_t hot_y, uint16_t width, uint16_t height,
+                       const std::array<uint8_t, 4>& color = {}) {
+    Bytes update{0, 0, 0, 1}; // FramebufferUpdate with one cursor pseudo-rectangle.
+    append_u16(update, hot_x);
+    append_u16(update, hot_y);
+    append_u16(update, width);
+    append_u16(update, height);
+    append_u32(update, kAlphaCursor);
+    append_u32(update, 0); // Raw subencoding word
+    const size_t pixels = static_cast<size_t>(width) * height;
+    update.reserve(update.size() + pixels * color.size());
+    for (size_t pixel = 0; pixel < pixels; ++pixel) update.insert(update.end(), color.begin(), color.end());
     send_bytes(socket, update);
 }
 
@@ -272,6 +291,13 @@ int main() {
         expect_request(client.get(), true, width, height);
         bytes += patch_width * patch_height * 4;
         expect_present(streamer, compositor, 2, 2, width, height, bytes);
+
+        send_alpha_cursor(client.get(), 1, 2, 4, 4, {255, 255, 255, 255});
+        send_alpha_cursor(client.get(), 0, 0, 0, 0);
+        require(wait_for([&] {
+            return number_field(streamer.desktop_metrics_json(), "cursor_updates") == 2;
+        }), "Expected two AlphaCursor updates to be applied without stalling");
+        require(streamer.frames_presented() == 2, "AlphaCursor updates should not trigger pixel frame counts");
 
         constexpr uint16_t resized_width = 128, resized_height = 80;
         send_rect(client.get(), 0, 0, resized_width, resized_height, kDesktopSize);

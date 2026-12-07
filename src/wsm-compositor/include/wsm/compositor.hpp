@@ -69,6 +69,10 @@ public:
     // Desktop pointer callbacks report normalized QEMU tablet coordinates (0 to 32767).
     bool create_or_update_desktop(uint64_t window_id, const std::string& title,
                                   bool activate, bool clear_frame);
+    // A hardware cursor tracks the Windows pointer while the guest changes its shape.
+    // Empty pixels restore the system arrow.
+    void set_desktop_cursor(uint16_t width, uint16_t height, uint16_t hot_x, uint16_t hot_y,
+                            const std::vector<uint8_t>& bgra);
     bool destroy_window(uint64_t window_id);
     // Supports full-frame or partial dirty-rect upload + DXGI Present1 damage tracking
     bool present_bgra_frame(uint64_t window_id, uint32_t width, uint32_t height,

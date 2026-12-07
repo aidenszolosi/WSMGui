@@ -706,6 +706,7 @@ std::string WindowStreamer::desktop_metrics_json() {
          << ",\"height\":" << (vnc_live_ ? fb_h_ : 0)
          << ",\"rfb_raw_bytes\":" << fb_raw_bytes_
          << ",\"full_frame_handoffs\":" << fb_full_frame_handoffs_
+         << ",\"cursor_updates\":" << desktop_cursor_updates_.load()
          << ",\"present_retries\":" << desktop_present_retries_.load()
          << ",\"rfb_to_present_ms\":" << desktop_rfb_to_present_ms_.load()
          << ",\"input_ack_to_next_present_ms\":" << desktop_input_to_present_ms_.load()
@@ -1361,8 +1362,13 @@ void WindowStreamer::vnc_loop() {
         // 32-bit little-endian true colour with red at bit 16: bytes arrive as B,G,R,X.
         const uint8_t setfmt[20] = {0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0};
         ok = ok && sock_write(s, setfmt, sizeof(setfmt));
-        const uint8_t setenc[12] = {2, 0, 0, 2, 0, 0, 0, 0 /*raw*/, 0xFF, 0xFF, 0xFF, 0x21 /*DesktopSize*/};
-        ok = ok && sock_write(s, setenc, sizeof(setenc));
+        const uint8_t setenc[16] = {
+            2, 0, static_cast<uint8_t>(0), static_cast<uint8_t>(desktop_mode_ ? 3 : 2),
+            0, 0, 0, 0,                // Raw
+            0xFF, 0xFF, 0xFF, 0x21,    // DesktopSize
+            0xFF, 0xFF, 0xFE, 0xC6     // AlphaCursor (-314)
+        };
+        ok = ok && sock_write(s, setenc, desktop_mode_ ? sizeof(setenc) : sizeof(setenc) - 4);
         auto request = [&](bool incremental) {
             uint8_t r[10] = {3, static_cast<uint8_t>(incremental ? 1 : 0), 0, 0, 0, 0,
                              static_cast<uint8_t>(w >> 8), static_cast<uint8_t>(w), static_cast<uint8_t>(h >> 8), static_cast<uint8_t>(h)};
@@ -1394,15 +1400,13 @@ void WindowStreamer::vnc_loop() {
                 int n = be16(b + 1);
                 int dx0 = INT_MAX, dy0 = INT_MAX, dx1 = 0, dy1 = 0;
                 bool resized = false;
+                bool cursor_only = n > 0;
                 uint64_t raw_bytes = 0;
-                if (desktop_mode_ && n > 0) {
-                    std::lock_guard<std::mutex> lk(fb_mu_);
-                    fb_update_in_progress_ = true;
-                }
                 for (int i = 0; i < n && ok; ++i) {
                     if (!sock_read(s, b, 12)) { ok = false; break; }
                     int rx = be16(b), ry = be16(b + 2), rw = be16(b + 4), rh = be16(b + 6);
                     int32_t enc = static_cast<int32_t>(be32(b + 8));
+                    if (enc != -314) cursor_only = false;
                     if (enc == 0) {
                         if (rx < 0 || ry < 0 || rw <= 0 || rh <= 0 || rx + rw > w || ry + rh > h) { ok = false; break; }
                         const size_t stride = static_cast<size_t>(rw) * 4;
@@ -1413,6 +1417,7 @@ void WindowStreamer::vnc_loop() {
                         // produced thousands of syscalls and mixed old/new rows.
                         {
                             std::lock_guard<std::mutex> lk(fb_mu_);
+                            if (desktop_mode_) fb_update_in_progress_ = true;
                             if (rx + rw <= fb_w_ && ry + rh <= fb_h_) {
                                 if (desktop_mode_ && rw == fb_w_ && rh == fb_h_) {
                                     // A whole scanout is already contiguous. The receiver reuses the
@@ -1436,15 +1441,31 @@ void WindowStreamer::vnc_loop() {
                         if (!valid_size(rw, rh)) { ok = false; break; }
                         w = rw; h = rh;
                         std::lock_guard<std::mutex> lk(fb_mu_);
+                        if (desktop_mode_) fb_update_in_progress_ = true;
                         fb_w_ = w; fb_h_ = h;
                         fb_.assign(static_cast<size_t>(w) * h * 4, 0);
                         fb_has_pixels_ = false;
                         dx0 = dirty_x0_ = dy0 = dirty_y0_ = INT_MAX;
                         dx1 = dirty_x1_ = dy1 = dirty_y1_ = 0;
                         resized = true;
+                    } else if (enc == -314 && desktop_mode_) {
+                        // QEMU sends a Raw subencoding word followed by little-endian ARGB.
+                        if (!sock_read(s, b, 4) || be32(b) != 0 || rw > 256 || rh > 256) {
+                            ok = false;
+                            break;
+                        }
+                        std::vector<uint8_t> cursor(static_cast<size_t>(rw) * rh * 4);
+                        if (!cursor.empty() && !sock_read(s, cursor.data(), cursor.size())) {
+                            ok = false;
+                            break;
+                        }
+                        compositor_.set_desktop_cursor(static_cast<uint16_t>(rw), static_cast<uint16_t>(rh),
+                            static_cast<uint16_t>(rx), static_cast<uint16_t>(ry), cursor);
+                        ++desktop_cursor_updates_;
                     } else { ok = false; }                     // never asked for anything else
                 }
                 if (!ok) break;
+                if (cursor_only) continue;  // QEMU can send shapes outside an outstanding request.
                 bool desktop_has_damage = false;
                 if (desktop_mode_ || dx1 > dx0) {
                     std::lock_guard<std::mutex> lk(fb_mu_);
@@ -1491,7 +1512,10 @@ void WindowStreamer::vnc_loop() {
             fb_has_pixels_ = false;
             fb_update_in_progress_ = false;
         }
-        if (desktop_mode_) wake_desktop_capture();
+        if (desktop_mode_) {
+            compositor_.set_desktop_cursor(0, 0, 0, 0, {});
+            wake_desktop_capture();
+        }
         else cap_cv_.notify_one();
         for (int i = 0; i < 10 && running_.load(); ++i) Sleep(100);
     }

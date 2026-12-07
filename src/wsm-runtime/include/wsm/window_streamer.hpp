@@ -183,6 +183,7 @@ private:
     std::atomic<bool> desktop_frame_ready_{false};
     std::atomic<bool> desktop_input_paused_{false};
     std::atomic<uint64_t> desktop_present_retries_{0};
+    std::atomic<uint64_t> desktop_cursor_updates_{0};
     std::atomic<int64_t> desktop_rfb_to_present_ms_{-1};
     std::atomic<int64_t> desktop_last_present_ms_{0};
     std::atomic<int64_t> desktop_input_ack_ms_{0};
