@@ -30,6 +30,21 @@ add_test(NAME wsm_qmp_inheritance_tests COMMAND wsm_qmp_inheritance_tests)
 add_executable(wsm_runtime_storage_tests wsm_runtime_storage_tests.cpp)
 target_link_libraries(wsm_runtime_storage_tests PRIVATE wsm-appman)
 add_test(NAME wsm_runtime_storage_tests COMMAND wsm_runtime_storage_tests)
+set(WSM_STORAGE_TEST_WORKDIR "" CACHE PATH "Directory on a volume with 59.7 GB available for WSM storage tests")
+if(WSM_STORAGE_TEST_WORKDIR)
+    set_tests_properties(wsm_runtime_storage_tests PROPERTIES WORKING_DIRECTORY "${WSM_STORAGE_TEST_WORKDIR}")
+endif()
+
+add_executable(wsm_desktop_tests wsm_desktop_tests.cpp)
+target_link_libraries(wsm_desktop_tests PRIVATE wsm-appman)
+add_test(NAME wsm_desktop_tests COMMAND wsm_desktop_tests)
+
+find_program(WSM_DESKTOP_TEST_BASH NAMES bash PATHS "C:/Program Files/Git/bin" NO_DEFAULT_PATH)
+if(WSM_DESKTOP_TEST_BASH)
+    add_test(NAME wsm_desktop_profile_tests COMMAND "${WSM_DESKTOP_TEST_BASH}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/wsm-desktop-profile-tests.sh"
+        "${PROJECT_SOURCE_DIR}/src/wsm-guest/agent/wsm-desktop-profile.sh")
+endif()
 
 find_program(WSM_TEST_BASH NAMES bash PATHS "${PROJECT_SOURCE_DIR}/toolchains/msys64/usr/bin" NO_DEFAULT_PATH)
 if(WSM_TEST_BASH)

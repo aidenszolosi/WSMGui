@@ -62,15 +62,22 @@ int main() {
     WSM_CHECK(!sfm.resolve_safe_host_path("shared", "../../Windows/System32", resolved)); // Must block traversal
 
     std::cout << "[test] 5. Mach-O x86_64 & ARM64 & Universal header parser...\n";
-    std::filesystem::create_directories("F:\\WSM\\cache\\tmp");
-    auto write_u32s = [](const std::string& p, const std::vector<uint32_t>& words) {
+    const auto macho_dir = std::filesystem::current_path() /
+        ("wsm-macho-test-" + std::to_string(GetCurrentProcessId()));
+    std::filesystem::create_directory(macho_dir);
+    auto write_u32s = [](const std::filesystem::path& p, const std::vector<uint32_t>& words) {
         std::ofstream f(p, std::ios::binary | std::ios::trunc);
         f.write(reinterpret_cast<const char*>(words.data()), words.size() * sizeof(uint32_t));
     };
-    write_u32s("F:\\WSM\\cache\\tmp\\test_x64.macho", {0xFEEDFACFu, 0x01000007u});
-    write_u32s("F:\\WSM\\cache\\tmp\\test_arm64.macho", {0xFEEDFACFu, 0x0100000Cu});
-    WSM_CHECK(wsm::runtime::inspect_macho_architecture("F:\\WSM\\cache\\tmp\\test_x64.macho") == wsm::runtime::BinaryArch::X86_64);
-    WSM_CHECK(wsm::runtime::inspect_macho_architecture("F:\\WSM\\cache\\tmp\\test_arm64.macho") == wsm::runtime::BinaryArch::Arm64);
+    const auto x64 = macho_dir / "test_x64.macho";
+    const auto arm64 = macho_dir / "test_arm64.macho";
+    write_u32s(x64, {0xFEEDFACFu, 0x01000007u});
+    write_u32s(arm64, {0xFEEDFACFu, 0x0100000Cu});
+    WSM_CHECK(wsm::runtime::inspect_macho_architecture(x64.string()) == wsm::runtime::BinaryArch::X86_64);
+    WSM_CHECK(wsm::runtime::inspect_macho_architecture(arm64.string()) == wsm::runtime::BinaryArch::Arm64);
+    std::filesystem::remove(x64);
+    std::filesystem::remove(arm64);
+    std::filesystem::remove(macho_dir);
 
     std::cout << "[test] 6. VK -> macOS keycode translation...\n";
     WSM_CHECK(wsm::compositor::vk_to_mac_keycode('A') == 0x00);

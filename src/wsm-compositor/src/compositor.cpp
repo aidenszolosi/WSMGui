@@ -40,6 +40,9 @@ constexpr UINT WM_WSM_DESTROY          = WM_APP + 2;
 constexpr UINT WM_WSM_QUIT             = WM_APP + 3;
 constexpr UINT WM_WSM_RESCALE          = WM_APP + 4;   // UI scale changed: re-place every window
 constexpr UINT WM_WSM_FULLSCREEN       = WM_APP + 5;   // wParam window id, lParam 1 = on (set_fullscreen)
+constexpr UINT WM_WSM_DESKTOP          = WM_APP + 6;
+constexpr UINT IDM_DESKTOP_FULLSCREEN = 0x7100;
+constexpr UINT IDM_DESKTOP_NATIVE_PIXELS = 0x7110;
 
 std::wstring utf8_to_wide(const std::string& s) {
     if (s.empty()) return {};
@@ -73,6 +76,9 @@ struct WindowEntry {
     bool applying = false;       // SetWindowPos from the runtime's own geometry (not a Windows resize)
     bool suppress_escape_release = false;
     bool menu = false;
+    bool desktop = false;
+    bool native_pixels = false;
+    bool suppress_release_shortcut = false;
     RECT restored_rect{};
     LONG_PTR restored_style = 0;
     uint64_t frames_presented = 0;
@@ -91,6 +97,9 @@ struct WindowEntry {
 struct CreateUpdatePayload {
     proto::WindowDescriptor desc;
     std::string title;
+    bool desktop = false;
+    bool activate = false;
+    bool clear_frame = false;
 };
 
 } // namespace
@@ -210,6 +219,7 @@ struct RootlessCompositor::Impl {
     WindowViewport frame_view(const WindowEntry& entry, int client_w, int client_h) {
         const int sw = entry.surface_w ? static_cast<int>(entry.surface_w) : entry.bounds.width;
         const int sh = entry.surface_h ? static_cast<int>(entry.surface_h) : entry.bounds.height;
+        if (entry.desktop) return desktop_viewport(client_w, client_h, sw, sh, entry.native_pixels);
         if (entry.fullscreen || entry.bounds.width <= 0 || entry.bounds.height <= 0)
             return window_viewport(client_w, client_h, sw, sh, entry.fullscreen);
         const float k = drawn_scale.load();
@@ -226,12 +236,14 @@ struct RootlessCompositor::Impl {
     }
 
     void layout(WindowEntry& entry) {
-        if (!entry.dcomp_visual || !entry.surface_w || !entry.surface_h) return;
+        if (!entry.dcomp_visual) return;
         RECT client{}; GetClientRect(entry.hwnd, &client);
         const auto view = frame_view(entry, client.right, client.bottom);
-        D2D_MATRIX_3X2_F transform{view.width / entry.surface_w, 0, 0, view.height / entry.surface_h, view.x, view.y};
-        entry.dcomp_visual->SetTransform(transform);
-        if (entry.fullscreen && !entry.background_visual) {
+        if (entry.surface_w && entry.surface_h) {
+            D2D_MATRIX_3X2_F transform{view.width / entry.surface_w, 0, 0, view.height / entry.surface_h, view.x, view.y};
+            entry.dcomp_visual->SetTransform(transform);
+        }
+        if ((entry.fullscreen || entry.desktop) && !entry.background_visual) {
             if (SUCCEEDED(dcomp_device->CreateSurface(1, 1, DXGI_FORMAT_B8G8R8A8_UNORM,
                     DXGI_ALPHA_MODE_PREMULTIPLIED, &entry.background_surface))) {
                 ComPtr<ID3D11Texture2D> texture; POINT offset{};
@@ -251,7 +263,7 @@ struct RootlessCompositor::Impl {
         if (entry.background_visual) {
             D2D_MATRIX_3X2_F background{static_cast<float>(client.right), 0, 0, static_cast<float>(client.bottom), 0, 0};
             entry.background_visual->SetTransform(background);
-            entry.background_visual->SetContent(entry.fullscreen ? entry.background_surface.Get() : nullptr);
+            entry.background_visual->SetContent((entry.fullscreen || entry.desktop) ? entry.background_surface.Get() : nullptr);
         }
         dcomp_device->Commit();
     }
@@ -263,6 +275,13 @@ struct RootlessCompositor::Impl {
         RECT client{}; GetClientRect(entry.hwnd, &client);
         const auto view = frame_view(entry, client.right, client.bottom);
         int mx = static_cast<int>(x), my = static_cast<int>(y);
+        if (entry.desktop) {
+            const int sw = static_cast<int>(entry.surface_w), sh = static_cast<int>(entry.surface_h);
+            const bool inside = viewport_point(view, sw, sh, mx, my);
+            x = static_cast<T>(desktop_absolute_axis(mx, sw));
+            y = static_cast<T>(desktop_absolute_axis(my, sh));
+            return inside;
+        }
         // Window-local runtime points: the view covers the drawn part of the window.
         int src_w = entry.bounds.width, src_h = entry.bounds.height;
         if (!entry.fullscreen) {
@@ -353,6 +372,7 @@ struct RootlessCompositor::Impl {
             if (SUCCEEDED(hr)) {
                 entry.surface_w = w;
                 entry.surface_h = h;
+                entry.frames_presented = 0;
                 layout(entry);
                 return true;
             }
@@ -367,7 +387,7 @@ struct RootlessCompositor::Impl {
         scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
         scd.BufferCount = 2;
         scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
-        scd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+        scd.AlphaMode = entry.desktop ? DXGI_ALPHA_MODE_IGNORE : DXGI_ALPHA_MODE_PREMULTIPLIED;
 
         HRESULT hr = dxgi_factory->CreateSwapChainForComposition(
             d3d_device.Get(), &scd, nullptr, &entry.swap_chain
@@ -394,6 +414,7 @@ struct RootlessCompositor::Impl {
 
         entry.surface_w = w;
         entry.surface_h = h;
+        entry.frames_presented = 0;
         layout(entry);
         return true;
     }
@@ -405,8 +426,13 @@ struct RootlessCompositor::Impl {
         if (hwnd == self->control_hwnd) {
             if (msg == WM_WSM_CREATE_OR_UPDATE) {
                 std::unique_ptr<CreateUpdatePayload> p(reinterpret_cast<CreateUpdatePayload*>(lParam));
-                self->handle_create_or_update(p->desc, p->title);
+                self->handle_create_or_update(*p);
                 return 0;
+            } else if (msg == WM_WSM_DESKTOP) {
+                const auto& p = *reinterpret_cast<const CreateUpdatePayload*>(lParam);
+                self->handle_create_or_update(p);
+                std::lock_guard<std::recursive_mutex> lock(self->mutex);
+                return self->windows.count(p.desc.window_id) != 0;
             } else if (msg == WM_WSM_DESTROY) {
                 uint64_t wid = static_cast<uint64_t>(wParam);
                 self->handle_destroy(wid);
@@ -429,7 +455,7 @@ struct RootlessCompositor::Impl {
                 self->drawn_scale.store(self->ui_scale.load());
                 for (auto& [id, entry] : self->windows) {
                     if (!entry->hwnd) continue;
-                    if (!entry->in_move && !entry->fullscreen) {
+                    if (!entry->desktop && !entry->in_move && !entry->fullscreen) {
                         const auto display = self->display_rect(*entry);
                         SetWindowPos(entry->hwnd, nullptr, display.left, display.top, display.right - display.left,
                                      display.bottom - display.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
@@ -442,14 +468,60 @@ struct RootlessCompositor::Impl {
         }
 
         uint64_t wid = 0;
+        bool desktop = false;
         {
             std::lock_guard<std::recursive_mutex> lock(self->mutex);
             auto it = self->hwnd_to_id.find(hwnd);
-            if (it != self->hwnd_to_id.end()) wid = it->second;
+            if (it != self->hwnd_to_id.end()) {
+                wid = it->second;
+                desktop = self->windows.at(wid)->desktop;
+            }
         }
         if (wid == 0) return DefWindowProcW(hwnd, msg, wParam, lParam);
 
         switch (msg) {
+            case WM_DPICHANGED:
+                if (desktop) {
+                    const auto& rect = *reinterpret_cast<const RECT*>(lParam);
+                    SetWindowPos(hwnd, nullptr, rect.left, rect.top, rect.right - rect.left,
+                                 rect.bottom - rect.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                    return 0;
+                }
+                break;
+            case WM_SYSCOMMAND:
+                if (desktop && (wParam & 0xfff0) == IDM_DESKTOP_FULLSCREEN) {
+                    self->toggle_fullscreen(wid);
+                    return 0;
+                }
+                if (desktop && (wParam & 0xfff0) == IDM_DESKTOP_NATIVE_PIXELS) {
+                    std::lock_guard<std::recursive_mutex> lock(self->mutex);
+                    auto& entry = *self->windows.at(wid);
+                    entry.native_pixels = !entry.native_pixels;
+                    CheckMenuItem(GetSystemMenu(hwnd, FALSE), IDM_DESKTOP_NATIVE_PIXELS,
+                                  MF_BYCOMMAND | (entry.native_pixels ? MF_CHECKED : MF_UNCHECKED));
+                    self->layout(entry);
+                    return 0;
+                }
+                break;
+            case WM_CAPTURECHANGED:
+            case WM_CANCELMODE:
+                if (desktop && (msg == WM_CANCELMODE ||
+                    (GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) |
+                     GetAsyncKeyState(VK_MBUTTON)) & 0x8000)) {
+                    if (self->callbacks.on_focus_lost) self->callbacks.on_focus_lost(wid);
+                }
+                break;
+            case WM_SETCURSOR:
+                if (desktop && LOWORD(lParam) == HTCLIENT) {
+                    POINT point{};
+                    GetCursorPos(&point);
+                    ScreenToClient(hwnd, &point);
+                    if (self->map_point(wid, point.x, point.y)) {
+                        SetCursor(nullptr);
+                        return TRUE;
+                    }
+                }
+                break;
             case WM_DROPFILES: {
                 HDROP drop = reinterpret_cast<HDROP>(wParam);
                 std::vector<std::wstring> paths;
@@ -470,6 +542,7 @@ struct RootlessCompositor::Impl {
                     ev.action = static_cast<uint32_t>(proto::WindowActionKind::Close);
                     self->callbacks.on_window_action(ev);
                 }
+                if (desktop) ShowWindow(hwnd, SW_HIDE);
                 return 0;
             case WM_SETFOCUS:
             case WM_KILLFOCUS: {
@@ -664,7 +737,7 @@ struct RootlessCompositor::Impl {
                   if (it != self->windows.end()) {
                       self->layout(*it->second);
                       const auto& e = *it->second;
-                      windows_size = !e.applying && !e.in_move && !e.fullscreen && !e.menu && wParam != SIZE_MINIMIZED;
+                      windows_size = !e.desktop && !e.applying && !e.in_move && !e.fullscreen && !e.menu && wParam != SIZE_MINIMIZED;
                   } }
                 if (windows_size && self->callbacks.on_window_action) {
                     proto::WindowActionEvent ev{};
@@ -683,7 +756,8 @@ struct RootlessCompositor::Impl {
                     ev.window_id = wid;
                     ev.x = GET_X_LPARAM(lParam);
                     ev.y = GET_Y_LPARAM(lParam);
-                    self->map_point(wid, ev.x, ev.y);
+                    const bool inside = self->map_point(wid, ev.x, ev.y);
+                    if (desktop && !inside && GetCapture() != hwnd) return 0;
                     ev.modifiers = current_modifiers();
                     self->callbacks.on_mouse_move(ev);
                 }
@@ -694,8 +768,10 @@ struct RootlessCompositor::Impl {
             case WM_LBUTTONDBLCLK: case WM_RBUTTONDBLCLK: case WM_MBUTTONDBLCLK: {
                 const bool pressed = msg != WM_LBUTTONUP && msg != WM_RBUTTONUP && msg != WM_MBUTTONUP;
                 // Keep receiving moves while a button is held (drags that leave the window).
-                if (pressed) SetCapture(hwnd);
-                else if (!(wParam & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON))) ReleaseCapture();
+                if (!desktop) {
+                    if (pressed) SetCapture(hwnd);
+                    else if (!(wParam & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON))) ReleaseCapture();
+                }
                 if (self->callbacks.on_mouse_button) {
                     proto::InputMouseButtonEvent ev{};
                     ev.window_id = wid;
@@ -708,6 +784,10 @@ struct RootlessCompositor::Impl {
                     ev.clicks = (msg == WM_LBUTTONDBLCLK || msg == WM_RBUTTONDBLCLK || msg == WM_MBUTTONDBLCLK) ? 2 : 1;
                     ev.modifiers = current_modifiers();
                     self->callbacks.on_mouse_button(ev);
+                }
+                if (desktop) {
+                    if (pressed) SetCapture(hwnd);
+                    else if (GetCapture() == hwnd && !(wParam & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON))) ReleaseCapture();
                 }
                 return 0;
             }
@@ -728,6 +808,28 @@ struct RootlessCompositor::Impl {
             case WM_KEYUP:
             case WM_SYSKEYDOWN:
             case WM_SYSKEYUP:
+                if (desktop && wParam == VK_ESCAPE) {
+                    const bool pressed = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+                    bool release_input = false, leave_fullscreen = false;
+                    {
+                        std::lock_guard<std::recursive_mutex> lock(self->mutex);
+                        auto& entry = *self->windows.at(wid);
+                        if (pressed && (GetKeyState(VK_CONTROL) & 0x8000) && (GetKeyState(VK_MENU) & 0x8000)) {
+                            entry.suppress_release_shortcut = true;
+                            release_input = true;
+                            leave_fullscreen = entry.fullscreen;
+                        } else if (entry.suppress_release_shortcut) {
+                            if (!pressed) entry.suppress_release_shortcut = false;
+                            return 0;
+                        }
+                    }
+                    if (release_input) {
+                        if (GetCapture() == hwnd) ReleaseCapture();
+                        if (self->callbacks.on_focus_lost) self->callbacks.on_focus_lost(wid);
+                        if (leave_fullscreen) self->toggle_fullscreen(wid);
+                        return 0;
+                    }
+                }
                 // AltGr (Croatian, German ... layouts: @ [ ] { } \ | €) arrives as a fake Left
                 // Ctrl immediately followed by Right Alt with the same timestamp. Ctrl is Command
                 // in the runtime, so AltGr+V reached macOS as Command+Option+V, a shortcut, and
@@ -740,11 +842,11 @@ struct RootlessCompositor::Impl {
                         next.time == static_cast<DWORD>(GetMessageTime()))
                         return 0;
                 }
-                if (wParam == VK_F11 || (wParam == VK_RETURN && (lParam & (1u << 29)))) {
+                if (wParam == VK_F11 || (!desktop && wParam == VK_RETURN && (lParam & (1u << 29)))) {
                     if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && !(lParam & (1u << 30))) self->toggle_fullscreen(wid);
                     return 0;
                 }
-                if (wParam == VK_ESCAPE) {
+                if (!desktop && wParam == VK_ESCAPE) {
                     bool consume = false, exit = false;
                     { std::lock_guard<std::recursive_mutex> lock(self->mutex);
                       auto it = self->windows.find(wid);
@@ -762,6 +864,9 @@ struct RootlessCompositor::Impl {
                     proto::InputKeyEvent ev{};
                     ev.window_id = wid;
                     ev.vk_code = static_cast<uint32_t>(wParam);
+                    if (desktop && wParam == VK_CONTROL) ev.vk_code = (lParam & (1 << 24)) ? VK_RCONTROL : VK_LCONTROL;
+                    if (desktop && wParam == VK_MENU) ev.vk_code = (lParam & (1 << 24)) ? VK_RMENU : VK_LMENU;
+                    if (desktop && wParam == VK_SHIFT) ev.vk_code = MapVirtualKeyW((lParam >> 16) & 0xff, MAPVK_VSC_TO_VK_EX);
                     ev.mac_keycode = vk_to_mac_keycode(ev.vk_code);
                     ev.modifiers = current_modifiers();
                     ev.pressed = (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) ? 1 : 0;
@@ -775,7 +880,9 @@ struct RootlessCompositor::Impl {
         return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
 
-    void handle_create_or_update(const proto::WindowDescriptor& desc, const std::string& title) {
+    void handle_create_or_update(const CreateUpdatePayload& payload) {
+        const auto& desc = payload.desc;
+        const auto& title = payload.title;
         std::lock_guard<std::recursive_mutex> lock(mutex);
         auto it = windows.find(desc.window_id);
         if (it == windows.end()) {
@@ -785,6 +892,7 @@ struct RootlessCompositor::Impl {
             entry->title = title;
             entry->bounds = desc.bounds;
             entry->visible = desc.visible != 0;
+            entry->desktop = payload.desktop;
 
             // Popup = the guest draws its own window chrome (macOS title bar, traffic lights);
             // Windows adds rounded corners and a shadow. Menu = transient, never takes focus.
@@ -803,7 +911,7 @@ struct RootlessCompositor::Impl {
 
             HWND hwnd = CreateWindowExW(
                 ex_style, L"WsmRootlessWindowClass", wtitle.c_str(), style,
-                display.left, display.top, w, h,
+                entry->desktop ? CW_USEDEFAULT : display.left, entry->desktop ? CW_USEDEFAULT : display.top, w, h,
                 nullptr, nullptr, GetModuleHandleW(nullptr), nullptr
             );
             if (!hwnd) return;
@@ -818,14 +926,21 @@ struct RootlessCompositor::Impl {
             }
             DragAcceptFiles(hwnd, TRUE);
             entry->hwnd = hwnd;
-            ensure_swapchain(*entry, static_cast<uint32_t>(w), static_cast<uint32_t>(h));
-
+            ensure_swapchain(*entry, entry->desktop ? 1u : static_cast<uint32_t>(w),
+                            entry->desktop ? 1u : static_cast<uint32_t>(h));
+            if (entry->desktop) {
+                HMENU menu_handle = GetSystemMenu(hwnd, FALSE);
+                AppendMenuW(menu_handle, MF_SEPARATOR, 0, nullptr);
+                AppendMenuW(menu_handle, MF_STRING, IDM_DESKTOP_FULLSCREEN, L"Fullscreen\tF11");
+                AppendMenuW(menu_handle, MF_STRING, IDM_DESKTOP_NATIVE_PIXELS, L"Native pixel scaling");
+            }
+            const bool visible = entry->visible;
+            windows[desc.window_id] = std::move(entry);
             hwnd_to_id[hwnd] = desc.window_id;
-            if (entry->visible) {
+            if (visible) {
                 ShowWindow(hwnd, menu ? SW_SHOWNOACTIVATE : SW_SHOW);
                 if (!menu) SetForegroundWindow(hwnd);
             }
-            windows[desc.window_id] = std::move(entry);
         } else {
             auto& entry = *it->second;
             // The window list arrives ~10x a second, mostly unchanged: touch the HWND only for
@@ -833,6 +948,21 @@ struct RootlessCompositor::Impl {
             if (entry.title != title) {
                 entry.title = title;
                 SetWindowTextW(entry.hwnd, utf8_to_wide(title).c_str());
+            }
+            if (entry.desktop) {
+                if (payload.clear_frame && entry.dcomp_visual) {
+                    entry.dcomp_visual->SetContent(nullptr);
+                    entry.swap_chain.Reset();
+                    entry.surface_w = entry.surface_h = 0;
+                    entry.frames_presented = 0;
+                    layout(entry);
+                }
+                if (payload.activate) {
+                    if (IsIconic(entry.hwnd)) ShowWindow(entry.hwnd, SW_RESTORE);
+                    else if (!IsWindowVisible(entry.hwnd)) ShowWindow(entry.hwnd, SW_SHOW);
+                    SetForegroundWindow(entry.hwnd);
+                }
+                return;
             }
             entry.visible = desc.visible != 0;
             RECT cur{};
@@ -970,8 +1100,22 @@ std::string RootlessCompositor::gpu_adapter_name() const {
 
 bool RootlessCompositor::create_or_update_window(const proto::WindowDescriptor& desc, const std::string& title) {
     if (!impl_->running.load() || !impl_->control_hwnd) return false;
-    auto* payload = new CreateUpdatePayload{desc, title};
-    return PostMessageW(impl_->control_hwnd, WM_WSM_CREATE_OR_UPDATE, 0, reinterpret_cast<LPARAM>(payload)) != 0;
+    auto payload = std::make_unique<CreateUpdatePayload>(CreateUpdatePayload{desc, title});
+    if (!PostMessageW(impl_->control_hwnd, WM_WSM_CREATE_OR_UPDATE, 0, reinterpret_cast<LPARAM>(payload.get()))) return false;
+    payload.release();
+    return true;
+}
+
+bool RootlessCompositor::create_or_update_desktop(uint64_t window_id, const std::string& title,
+                                                bool activate, bool clear_frame) {
+    if (!impl_->running.load() || !impl_->control_hwnd) return false;
+    proto::WindowDescriptor desc{};
+    desc.window_id = window_id;
+    desc.bounds.width = 1056;
+    desc.bounds.height = 680;
+    desc.visible = 1;
+    const CreateUpdatePayload payload{desc, title, true, activate, clear_frame};
+    return SendMessageW(impl_->control_hwnd, WM_WSM_DESKTOP, 0, reinterpret_cast<LPARAM>(&payload)) != 0;
 }
 
 bool RootlessCompositor::destroy_window(uint64_t window_id) {
@@ -1010,7 +1154,7 @@ bool RootlessCompositor::present_bgra_frame(uint64_t window_id, uint32_t width, 
         DXGI_PRESENT_PARAMETERS params{};
         params.DirtyRectsCount = 1;
         params.pDirtyRects = &dirty_rect;
-        HRESULT hr = entry.swap_chain->Present1(0, 0, &params);
+        HRESULT hr = entry.swap_chain->Present1(0, entry.desktop ? DXGI_PRESENT_DO_NOT_WAIT : 0, &params);
         if (SUCCEEDED(hr)) {
             entry.frames_presented++;
             return true;
@@ -1020,7 +1164,7 @@ bool RootlessCompositor::present_bgra_frame(uint64_t window_id, uint32_t width, 
 
     D3D11_BOX box{0, 0, 0, width, height, 1};
     impl_->d3d_context->UpdateSubresource(backbuffer.Get(), 0, &box, bgra_pixels, stride, 0);
-    HRESULT hr = entry.swap_chain->Present(0, 0);
+    HRESULT hr = entry.swap_chain->Present(0, entry.desktop ? DXGI_PRESENT_DO_NOT_WAIT : 0);
     if (SUCCEEDED(hr)) {
         entry.frames_presented++;
         return true;

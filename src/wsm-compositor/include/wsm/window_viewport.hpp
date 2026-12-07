@@ -11,6 +11,16 @@ inline WindowViewport window_viewport(int client_w, int client_h, int source_w, 
     const float w = source_w * scale, h = source_h * scale;
     return {(client_w - w) / 2, (client_h - h) / 2, w, h};
 }
+inline WindowViewport desktop_viewport(int client_w, int client_h, int source_w, int source_h, bool native_pixels) {
+    if (!native_pixels || client_w <= 0 || client_h <= 0 || source_w <= 0 || source_h <= 0)
+        return window_viewport(client_w, client_h, source_w, source_h, true);
+    return {(client_w - source_w) / 2.0f, (client_h - source_h) / 2.0f,
+            static_cast<float>(source_w), static_cast<float>(source_h)};
+}
+inline int desktop_absolute_axis(int pixel, int span) {
+    if (span <= 1) return 0;
+    return static_cast<int>(std::clamp(pixel, 0, span - 1) * 32767LL / (span - 1));
+}
 inline bool viewport_point(WindowViewport view, int source_w, int source_h, int& x, int& y) {
     if (view.width <= 0 || view.height <= 0 || source_w <= 0 || source_h <= 0) return false;
     const bool inside = x >= view.x && y >= view.y && x < view.x + view.width && y < view.y + view.height;

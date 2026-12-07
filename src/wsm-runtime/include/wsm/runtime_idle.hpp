@@ -5,8 +5,8 @@
 
 namespace wsm::runtime {
 inline bool runtime_idle_ready(bool running, bool desktop_ready, size_t windows, bool busy,
-                               int64_t quiet_ms) {
-    return running && desktop_ready && windows == 0 && !busy && quiet_ms > 180000;
+                               int64_t quiet_ms, bool desktop_mode = false) {
+    return !desktop_mode && running && desktop_ready && windows == 0 && !busy && quiet_ms > 180000;
 }
 inline bool compact_requested(std::string_view marker) {
     return marker == "asked\n" || marker == "asked\r\n" || marker == "asked";

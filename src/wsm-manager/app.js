@@ -479,6 +479,19 @@ function setSettings(open) {
   }
 }
 $("open-settings").onclick = () => setSettings(true);
+$("open-desktop").onclick = async () => {
+  const button = $("open-desktop");
+  button.disabled = true;
+  try {
+    const result = await api("/api/desktop/open", { method: "POST" });
+    if (!result.ok) toast(result.error || "Couldn't open the desktop.", "bad");
+  } catch {
+    toast("Couldn't reach WSM Desktop.", "bad");
+  } finally {
+    button.disabled = false;
+  }
+  refreshRuntime();
+};
 $("close-settings").onclick = () => setSettings(false);
 $("scrim").onclick = () => setSettings(false);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") { hideMenu(); setSettings(false); } });
@@ -557,6 +570,11 @@ async function refreshUpdate() {
   $("update-current").textContent = u.current || "";
   const b = $("update-action"), note = $("update-note");
   const auto = $("update-auto"); auto.setAttribute("aria-pressed", String(!!u.automatic)); auto.textContent = u.automatic ? "On" : "Off";
+  if (u.disabled) {
+    b.disabled = auto.disabled = true;
+    note.textContent = "Experimental build. Updates are installed manually.";
+    return;
+  }
   b.disabled = !!(u.checking || u.installing);
   if (u.installing) { note.textContent = `Installing WSM ${u.latest}… WSM closes and opens again.`; b.textContent = "Updating"; }
   else if (u.checking) { note.textContent = "Checking for updates…"; b.textContent = "Checking"; }
@@ -718,7 +736,10 @@ async function refreshRuntime() {
     const [vm, setup, wins] = await Promise.all([api("/api/vm/status"), api("/api/provision/status"), api("/api/windows")]);
     state.runtime = setup && setup.vm_exists === false ? "not_installed" : vm.state;
     state.setup = setup;
-    state.running = new Set(Array.isArray(wins) ? wins.map((w) => w.title) : []);
+    const desktop = vm.display_mode === "desktop";
+    $("open-desktop").hidden = !desktop || state.runtime === "not_installed" || !!setup?.running;
+    $("free-space").disabled = desktop;
+    state.running = new Set(!desktop && Array.isArray(wins) ? wins.map((w) => w.title) : []);
     if (vm.ram_mb) {
       const used = vm.working_set_mb || 0;
       $("rt-mem").textContent = used
@@ -748,7 +769,7 @@ async function checkStorage() {
 
 $("free-space").onclick = async () => {
   const r = await api("/api/vm/compact", { method: "POST" }).catch(() => null);
-  toast(r && r.ok ? "WSM will free up space the next time no Mac app is open for a few minutes." : "Couldn't schedule that. Try again.", r && r.ok ? "ok" : "bad");
+  toast(r && r.ok ? "WSM will free up space the next time no Mac app is open for a few minutes." : r?.error || "Couldn't schedule that. Try again.", r && r.ok ? "ok" : "bad");
 };
 
 refreshApps();

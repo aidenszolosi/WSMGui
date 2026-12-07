@@ -21,7 +21,6 @@
 #include "wsm/usb_passthrough.hpp"
 #include "wsm/runtime_storage.hpp"
 #include "wsm/runtime_idle.hpp"
-#include "wsm/updater.hpp"
 #include "wsm/version.hpp"
 #include "wsm/vm_guest_detect.hpp"
 #include <shobjidl.h>
@@ -562,7 +561,35 @@ int main() {
         return 1;
     }
 
+    // Reserve the upstream daemon port before touching any runtime configuration.
+    SOCKET listen_sock = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_NO_HANDLE_INHERIT);
+    if (listen_sock == INVALID_SOCKET) return 1;
+    int exclusive = 1;
+    setsockopt(listen_sock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive), sizeof(exclusive));
+    sockaddr_in listen_address{};
+    listen_address.sin_family = AF_INET;
+    listen_address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    listen_address.sin_port = htons(17421);
+    if (bind(listen_sock, reinterpret_cast<sockaddr*>(&listen_address), sizeof(listen_address)) != 0 ||
+        listen(listen_sock, 16) != 0) {
+        std::cerr << "[wsmd] WSM is already running or loopback port 17421 is occupied\n";
+        closesocket(listen_sock);
+        return 1;
+    }
+    char selected_root[MAX_PATH]{};
+    const DWORD root_length = GetEnvironmentVariableA("WSM_ROOT", selected_root, MAX_PATH);
+    std::error_code root_error;
+    if (!root_length || root_length >= MAX_PATH || !std::filesystem::path(selected_root).is_absolute() ||
+        !std::filesystem::is_directory(selected_root, root_error)) {
+        std::cerr << "[wsmd] Set WSM_ROOT to the directory of the test installation\n";
+        closesocket(listen_sock);
+        return 1;
+    }
     const std::string wsm_root = wsm::core::resolve_wsm_root();
+    const auto mode = read_file_text(wsm_root + "\\runtime\\config\\display-mode");
+    const bool desktop_mode = mode != "seamless" && mode != "seamless\n" && mode != "seamless\r\n";
+    const auto keys = read_file_text(wsm_root + "\\runtime\\config\\desktop-keyboard");
+    const bool mac_native_keys = keys == "mac-native" || keys == "mac-native\n" || keys == "mac-native\r\n";
     // Keep existing installations on their legacy registry; isolate new installations so
     // another copy's wsm-default cannot block creation or be accidentally controlled.
     if (!GetEnvironmentVariableA("REIMS_CTL_CONFIG_DIR", nullptr, 0) &&
@@ -595,21 +622,9 @@ int main() {
 
     wsm::runtime::GuestBridge guest_bridge(compositor, clipboard, audio);
     // Mac app windows on the Windows desktop (window list over SSH, pixels and input over QMP).
-    wsm::runtime::WindowStreamer streamer(compositor, wsm_root);
+    wsm::runtime::WindowStreamer streamer(compositor, wsm_root, desktop_mode, mac_native_keys);
     std::mutex apps_mu;  // the registry is shared by HTTP requests and the installer thread
     wsm::runtime::AppInstaller installer(wsm_root, runtime, streamer, apps, apps_mu);
-    wsm::runtime::Updater updater(wsm_root);
-    // Update checks: first a few minutes after start (never competing with a cold boot), then
-    // the updater's own once-a-day rule; automatic installs only while macOS is stopped.
-    std::thread([&] {
-        Sleep(3 * 60 * 1000);
-        for (;;) {
-            const bool stopped = runtime.status().pid == 0 && !provisioner.busy() && !installer.busy() &&
-                                 !std::filesystem::exists(wsm_root + "\\runtime\\config\\setup-running");
-            updater.tick(stopped);
-            Sleep(10 * 60 * 1000);
-        }
-    }).detach();
 
     wsm::compositor::InputCallbacks input_cbs{};
     input_cbs.on_key = [&](const wsm::proto::InputKeyEvent& ev) {
@@ -727,16 +742,6 @@ int main() {
         RegCloseKey(run);
         return result == ERROR_SUCCESS;
     };
-    // Register file associations; automatic startup is an explicit user preference.
-    {
-        wchar_t me[MAX_PATH]{};
-        GetModuleFileNameW(nullptr, me, MAX_PATH);
-        std::string bin = std::filesystem::path(me).parent_path().string();
-        std::string launcher = bin + "\\wsmlaunch.exe";
-        std::string assoc_err;
-        wsm::runtime::register_windows_shell_associations(launcher, assoc_err);
-        configure_startup(std::filesystem::exists(auto_start_file));
-    }
 
     std::atomic<bool> app_scan_busy{false};
     std::atomic<uint64_t> foreground_requests{0};
@@ -748,7 +753,7 @@ int main() {
         Sleep(3000);
         std::string e;
         // Only a runtime that finished setup; a half-set-up one belongs to setup.
-        if (std::filesystem::exists(auto_start_file) && runtime.status().state != wsm::runtime::RtState::NotInstalled &&
+        if (!desktop_mode && std::filesystem::exists(auto_start_file) && runtime.status().state != wsm::runtime::RtState::NotInstalled &&
             std::filesystem::exists(wsm_root + "\\runtime\\config\\runtime-ready.json"))
             runtime.ensure_running(e);
         int64_t idle_since = 0;
@@ -760,7 +765,7 @@ int main() {
             // with little RAM the user can have WSM shut macOS down instead, 10 minutes after it
             // went idle (an app then opens with a cold start).
             if (st != wsm::runtime::RtState::Paused) idle_paused_at = 0;
-            else if (idle_paused_at && std::filesystem::exists(wsm_root + "\\runtime\\config\\idle-shutdown")) {
+            else if (!desktop_mode && idle_paused_at && std::filesystem::exists(wsm_root + "\\runtime\\config\\idle-shutdown")) {
                 const int64_t tnow = static_cast<int64_t>(GetTickCount64());
                 if (tnow - idle_paused_at > 7 * 60 * 1000 && !installer.busy() && !provisioner.busy() &&
                     !std::filesystem::exists(wsm_root + "\\runtime\\config\\setup-running")) {
@@ -790,7 +795,7 @@ int main() {
             bool idle = wsm::runtime::runtime_idle_ready(st == wsm::runtime::RtState::Running,
                         streamer.desktop_ready(), streamer.window_count(),
                         installer.busy() || provisioner.busy() || app_scan_busy.load() || streamer.launching(),
-                        now - streamer.last_activity_ms()) &&
+                        now - streamer.last_activity_ms(), desktop_mode) &&
                         std::filesystem::exists(wsm_root + "\\runtime\\config\\runtime-ready.json") &&
                         !std::filesystem::exists(wsm_root + "\\runtime\\config\\setup-running") &&
                         !std::filesystem::exists(wsm_root + "\\runtime\\config\\no-autopause") &&
@@ -957,30 +962,7 @@ int main() {
         shared_folders.add_mapping({"default", wsm::core::resolve_wsm_root() + "\\runtime\\shared", "/Volumes/WSM-Shared", false}, sf_err);
     }
 
-    SOCKET listen_sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (listen_sock == INVALID_SOCKET) {
-        std::cerr << "[wsmd] Failed to create listen socket\n";
-        return 1;
-    }
-
-    // Prevent child processes (QEMU, reims-ctl, 7z) from inheriting the HTTP listen socket!
-    SetHandleInformation(reinterpret_cast<HANDLE>(listen_sock), HANDLE_FLAG_INHERIT, 0);
-    int excl = 1;
-    setsockopt(listen_sock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&excl), sizeof(excl));
-
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(17421);
-    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
-
-    if (bind(listen_sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
-        listen(listen_sock, 16) != 0) {
-        std::cerr << "[wsmd] Failed to bind 127.0.0.1:17421\n";
-        closesocket(listen_sock);
-        return 1;
-    }
-
-    std::cout << "[wsmd] WSM Runtime Daemon listening on http://127.0.0.1:17421\n";
+    std::cout << "[wsmd] WSM Desktop listening on http://127.0.0.1:17421\n";
 
     std::atomic<int> tray_request{-1};
     wsm::runtime::TrayIcon tray;
@@ -1224,7 +1206,7 @@ int main() {
         } else if (method == "GET" && path == "/ui/app.js") {
             resp = http_response(200, "OK", read_file_text(ui_dir + "\\app.js"), "application/javascript; charset=utf-8");
         } else if (method == "GET" && path == "/api/health") {
-            resp = http_response(200, "OK", "{\"status\":\"ok\",\"version\":\"0.1.0\",\"service\":\"wsmd\"}");
+            resp = http_response(200, "OK", "{\"status\":\"ok\",\"version\":\"0.2.6-desktop.1\",\"service\":\"wsm-desktop\"}");
         } else if (method == "GET" && path == "/api/share") {
             resp = http_response(200, "OK", std::string("{\"enabled\":") + (share.enabled() ? "true" : "false") +
                                  ",\"mac_path\":\"~/Windows\"}");
@@ -1271,6 +1253,7 @@ int main() {
                  << ",\"uptime_ms\":" << st.uptime_ms
                  << ",\"qmp_reachable\":" << (rt.qmp_reachable ? "true" : "false")
                  << ",\"guest_connected\":" << (streamer.watching() ? "true" : "false")
+                 << ",\"display_mode\":\"" << (desktop_mode ? "desktop" : "seamless") << "\""
                  << ",\"open_windows\":" << streamer.window_count()
                  << ",\"last_error\":\"" << json_escape_str(st.last_error) << "\""
                  << ",\"qemu_log_tail\":\"" << json_escape_str(vm.read_qemu_log_tail(25)) << "\""
@@ -1284,11 +1267,25 @@ int main() {
             resp = http_response(200, "OK", body.str());
         } else if (method == "GET" && path == "/api/vm/log") {
             resp = http_response(200, "OK", "{\"log\":\"" + json_escape_str(vm.read_qemu_log_tail(100)) + "\"}");
+        } else if (method == "POST" && path == "/api/desktop/open") {
+            std::string start_error;
+            if (!desktop_mode) start_error = "Restart WSM Desktop with Desktop mode selected.";
+            else if (!std::filesystem::exists(wsm_root + "\\runtime\\config\\runtime-ready.json") || provisioner.busy())
+                start_error = "Complete macOS setup first.";
+            else if (!compositor.is_running()) start_error = "The DirectComposition device could not start.";
+            else if (runtime.ensure_running(start_error)) {
+                streamer.set_desktop_input_paused(false);
+                if (!streamer.open_desktop()) start_error = "The desktop viewer could not start.";
+            } else if (start_error.empty()) start_error = "The macOS runtime could not start.";
+            const bool ok = start_error.empty();
+            resp = http_response(ok ? 200 : 409, ok ? "OK" : "Conflict",
+                ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"" + json_escape_str(start_error) + "\"}");
         } else if (method == "POST" && path == "/api/vm/start") {
             ++foreground_requests;
             std::string start_err;
             uint64_t ms = 0;
             if (runtime.ensure_running(start_err, &ms)) {
+                streamer.set_desktop_input_paused(false);
                 resp = http_response(200, "OK", "{\"ok\":true,\"state\":\"" + std::string(wsm::runtime::rt_state_name(runtime.status().state)) + "\",\"ms\":" + std::to_string(ms) + "}");
             } else {
                 resp = http_response(500, "Internal Server Error",
@@ -1296,7 +1293,12 @@ int main() {
             }
         } else if (method == "POST" && path == "/api/vm/sleep") {
             // Pause: no CPU use, apps open again in seconds.
+            if (desktop_mode) {
+                streamer.set_desktop_input_paused(true);
+                streamer.on_focus_lost();
+            }
             std::string e; bool ok = runtime.pause(e);
+            if (!ok) streamer.set_desktop_input_paused(false);
             resp = http_response(200, "OK", std::string("{\"ok\":") + (ok ? "true" : "false") + "}");
         } else if (method == "POST" && path == "/api/vm/stop") {
             // A real OS shutdown first: macOS's normal "quit apps" shutdown waits forever on an
@@ -1382,25 +1384,11 @@ int main() {
                 resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_escape_str(res_err) + "\"}");
             }
         } else if (method == "GET" && path == "/api/update/status") {
-            resp = http_response(200, "OK", updater.state_json());
-        } else if (method == "POST" && path == "/api/update/check") {
-            updater.check_async();
-            resp = http_response(200, "OK", "{\"ok\":true}");
-        } else if (method == "POST" && path == "/api/update/auto") {
-            const std::string value = extract_http_body(req);
-            if (value != "on" && value != "off") resp = http_response(400, "Bad Request", "{\"ok\":false}");
-            else { updater.set_automatic(value == "on"); resp = http_response(200, "OK", "{\"ok\":true}"); }
-        } else if (method == "POST" && path == "/api/update/install") {
-            // The installer replaces WSM's programs only while macOS is stopped: shut it down
-            // the same way Settings > Shut down does, then hand over to the installer.
-            std::string upd_err;
-            if (provisioner.busy() || installer.busy()) upd_err = "Wait until setup or the app installation has finished.";
-            if (upd_err.empty() && runtime.status().pid) {
-                if (streamer.watching()) streamer.quick("sudo shutdown -h now", nullptr, 5000);
-                if (!runtime.shutdown(upd_err) && upd_err.empty()) upd_err = "macOS didn't shut down.";
-            }
-            if (upd_err.empty() && updater.install(upd_err)) resp = http_response(200, "OK", "{\"ok\":true}");
-            else resp = http_response(409, "Conflict", "{\"ok\":false,\"error\":\"" + json_escape_str(upd_err) + "\"}");
+            resp = http_response(200, "OK", "{\"current\":\"0.2.6-desktop.1\",\"disabled\":true}");
+        } else if (method == "POST" && path.rfind("/api/update/", 0) == 0) {
+            resp = http_response(409, "Conflict", "{\"ok\":false,\"error\":\"This experimental build uses manual updates.\"}");
+        } else if (method == "POST" && path == "/api/vm/compact" && desktop_mode) {
+            resp = http_response(409, "Conflict", "{\"ok\":false,\"error\":\"Disk compaction is available in Seamless mode.\"}");
         } else if (method == "POST" && path == "/api/vm/compact") {
             // Settings > Free up space: done the next time no Mac app is open for a few minutes.
             std::ofstream(wsm_root + "\\runtime\\config\\compact-pending") << "asked\n";
@@ -1557,7 +1545,10 @@ int main() {
                 // in the background so this request returns at once.
                 auto t0 = GetTickCount64();
                 const bool was_running = runtime.status().state == wsm::runtime::RtState::Running;
-                runtime.ensure_running(start_err);
+                if (runtime.ensure_running(start_err)) {
+                    streamer.set_desktop_input_paused(false);
+                    if (desktop_mode) streamer.open_desktop();
+                }
                 // Reconnect the window watcher only after a resume/boot. Doing it on every launch
                 // dropped and re-created every open window (flicker) and slowed the launch.
                 if (!was_running || !streamer.watching()) streamer.kick();
@@ -1672,7 +1663,7 @@ int main() {
             for (size_t i = 0; i < wins.size(); ++i) {
                 body << "{\"id\":" << wins[i].window_id
                      << ",\"pid\":" << wins[i].pid
-                     << ",\"title\":\"" << wins[i].title << "\""
+                     << ",\"title\":\"" << json_escape_str(wins[i].title) << "\""
                      << ",\"width\":" << wins[i].width
                      << ",\"height\":" << wins[i].height
                      << ",\"frames\":" << wins[i].frames_presented << "}"
@@ -1692,6 +1683,7 @@ int main() {
     guest_bridge.stop();
     audio.shutdown();
     clipboard.stop();
+    streamer.stop();
     compositor.stop();
     WSACleanup();
     return 0;

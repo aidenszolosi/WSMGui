@@ -1,16 +1,6 @@
 #pragma once
-// WindowStreamer — puts each macOS app window on the Windows desktop as its own window.
-//
-// macOS runs as a hidden runtime. Nothing is compiled or installed inside it for this:
-//   - Window list: one long-lived SSH session runs a small JXA script in the runtime that
-//     reports on-screen app windows (CGWindowListCopyWindowInfo: bounds need no TCC grant).
-//   - Pixels: the runtime's framebuffer is read over QMP (screendump) and each window's
-//     rectangle is cropped out and presented in its own DirectComposition window.
-//   - Input: Windows mouse/keyboard events on those windows are mapped back to runtime
-//     screen coordinates and injected over QMP (input-send-event), so the app receives them
-//     as normal HID input. Windows Ctrl is sent as Command, so Ctrl+C/V/S work as expected.
-// Limits (honest): frame rate is bounded by screendump (~5-10 fps); windows that overlap
-// inside the runtime show whatever is on top there; the macOS menu bar is not mirrored yet.
+// Both display modes use the QEMU framebuffer and QMP input. Seamless mode additionally
+// enumerates and crops guest windows. Desktop mode presents the full scanout in one HWND.
 #include "wsm/compositor.hpp"
 #include "wsm/protocol.hpp"
 
@@ -30,7 +20,8 @@ namespace wsm::runtime {
 
 class WindowStreamer {
 public:
-    WindowStreamer(compositor::RootlessCompositor& compositor, std::string wsm_root);
+    WindowStreamer(compositor::RootlessCompositor& compositor, std::string wsm_root,
+                   bool desktop_mode = false, bool mac_native_keys = false);
     ~WindowStreamer();
 
     void start();
@@ -86,6 +77,10 @@ public:
     // QEMU's VNC server for the runtime's screen (localhost only): -vnc 127.0.0.1:15
     static constexpr uint16_t kVncPort = 5915;
     bool vnc_live() const noexcept { return vnc_live_.load(); }
+    bool desktop_mode() const noexcept { return desktop_mode_; }
+    bool open_desktop();
+    void set_desktop_input_paused(bool paused) noexcept { desktop_input_paused_.store(paused); }
+    static constexpr uint64_t kDesktopId = kIdBase | 0xFFFFFF02u;
 
 private:
     // Window levels below the Dock's (20) are app windows: normal (0), floating panels (3),
@@ -115,6 +110,8 @@ private:
     void watch_loop();
     void setup_assistant_loop();
     void capture_loop();
+    void desktop_capture_loop();
+    void initialize_desktop_session();
     void menubar_loop();
     // Screendumps on their own thread while the user interacts: the next frame is captured
     // while the current one is cropped and presented (was strictly one after the other:
@@ -163,6 +160,7 @@ public:
     void reveal_windows_drives();
 private:
     void queue_abs(int gx, int gy, bool urgent = true);
+    void queue_tablet(int x, int y, bool urgent = true);
 public:
     // Windows edge drag -> the same edge dragged in the runtime (see InputCallbacks::on_resize).
     void on_resize_drag(uint64_t window_id, int phase, int edge, int x, int y, int w, int h);
@@ -175,6 +173,12 @@ private:
     compositor::RootlessCompositor& compositor_;
     std::string root_;
     std::string ppm_path_;
+    const bool desktop_mode_;
+    const bool mac_native_keys_;
+    std::atomic<bool> desktop_requested_{false};
+    std::atomic<bool> desktop_activate_{false};
+    std::atomic<bool> desktop_frame_ready_{false};
+    std::atomic<bool> desktop_input_paused_{false};
 
     std::atomic<bool> running_{false};
     std::atomic<bool> watching_{false};
@@ -279,12 +283,14 @@ private:
 
     // VNC framebuffer (BGRX) and the area changed since the capture loop last looked.
     std::atomic<bool> vnc_live_{false};
+    std::mutex vnc_sock_mu_;
     uintptr_t vnc_sock_ = static_cast<uintptr_t>(~0ULL);
     std::mutex fb_mu_;
     // Writes to the VNC socket come from two threads (update requests, input pokes).
     std::mutex vnc_write_mu_;
     std::vector<uint8_t> fb_;
     int fb_w_ = 0, fb_h_ = 0;
+    bool fb_has_pixels_ = false;  // guarded by fb_mu_
     int dirty_x0_ = 0x7fffffff, dirty_y0_ = 0x7fffffff, dirty_x1_ = 0, dirty_y1_ = 0;
     std::thread vnc_thread_;
 

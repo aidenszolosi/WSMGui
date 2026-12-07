@@ -63,21 +63,34 @@ void send_password_result(const wchar_t* action, bool ok, const std::string& val
     g_webview->PostWebMessageAsJson(json.c_str());
 }
 
-bool is_wsmd_listening() {
+enum class Daemon { Absent, Desktop, Other };
+
+Daemon probe_daemon() {
     WSADATA wsa{};
-    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return false;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return Daemon::Absent;
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    bool ok = false;
+    Daemon daemon = Daemon::Absent;
     if (s != INVALID_SOCKET) {
         sockaddr_in addr{};
         addr.sin_family = AF_INET;
         addr.sin_port = htons(17421);
         inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
-        ok = (connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+        if (connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0) {
+            daemon = Daemon::Other;
+            DWORD timeout = 500;
+            setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+            const char req[] = "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+            send(s, req, static_cast<int>(sizeof(req) - 1), 0);
+            std::string reply;
+            char buf[512];
+            int count = 0;
+            while (reply.size() < 4096 && (count = recv(s, buf, sizeof(buf), 0)) > 0) reply.append(buf, count);
+            if (reply.find("\"service\":\"wsm-desktop\"") != std::string::npos) daemon = Daemon::Desktop;
+        }
         closesocket(s);
     }
     WSACleanup();
-    return ok;
+    return daemon;
 }
 
 // Wakes (resumes or boots) the macOS runtime through wsmd, so a password change never fails only
@@ -110,8 +123,9 @@ std::wstring exe_dir() {
     return std::filesystem::path(buf).parent_path().wstring();
 }
 
-void ensure_wsmd_running() {
-    if (is_wsmd_listening()) return;
+bool ensure_wsmd_running() {
+    const auto daemon = probe_daemon();
+    if (daemon != Daemon::Absent) return daemon == Daemon::Desktop;
     std::wstring wsmd_path = exe_dir() + L"\\wsmd.exe";
     STARTUPINFOW si{};
     si.cb = sizeof(si);
@@ -119,12 +133,16 @@ void ensure_wsmd_running() {
     if (CreateProcessW(wsmd_path.c_str(), nullptr, nullptr, nullptr, FALSE,
                        CREATE_NO_WINDOW, nullptr, exe_dir().c_str(), &si, &pi)) {
         CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
+        bool ready = false;
         for (int i = 0; i < 40; ++i) {
             Sleep(80);
-            if (is_wsmd_listening()) break;
+            if (probe_daemon() == Daemon::Desktop) { ready = true; break; }
+            if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0) break;
         }
+        CloseHandle(pi.hProcess);
+        return ready;
     }
+    return false;
 }
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -159,10 +177,21 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
+    char root[MAX_PATH]{};
+    const DWORD length = GetEnvironmentVariableA("WSM_ROOT", root, MAX_PATH);
+    std::error_code root_error;
+    if (!length || length >= MAX_PATH || !std::filesystem::path(root).is_absolute() ||
+        !std::filesystem::is_directory(root, root_error)) {
+        MessageBoxW(nullptr, L"Set WSM_ROOT to the absolute path of your test installation.", L"WSM Desktop", MB_OK | MB_ICONERROR);
+        return 1;
+    }
+    if (!ensure_wsmd_running()) {
+        MessageBoxW(nullptr, L"WSM Desktop could not start. Close any other WSM daemon and check the test installation.",
+                    L"WSM Desktop", MB_OK | MB_ICONERROR);
+        return 1;
+    }
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-
-    ensure_wsmd_running();
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
