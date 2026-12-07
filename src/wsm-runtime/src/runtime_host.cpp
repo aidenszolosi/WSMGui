@@ -32,7 +32,8 @@ const char* rt_state_name(RtState s) {
     return "unknown";
 }
 
-RuntimeHost::RuntimeHost(std::string root, std::string vm) : root_(std::move(root)), vm_(std::move(vm)) {
+RuntimeHost::RuntimeHost(std::string root, std::string vm, bool native_reims_window)
+    : root_(std::move(root)), vm_(std::move(vm)), native_reims_window_(native_reims_window) {
     vm_dir_ = root_ + "\\runtime\\reims-ctl\\vms\\" + vm_;
     reims_ctl_ = root_ + "\\cache\\cargo\\bin\\reims-ctl.exe";
 }
@@ -216,11 +217,18 @@ void RuntimeHost::apply_profile() {
         std::ifstream toml(vm_dir_ + "\\vm.toml");   // closed before reims-ctl rewrites it
         all.assign(std::istreambuf_iterator<char>(toml), std::istreambuf_iterator<char>());
     }
-    // Always, once installed: no window for macOS's screen (setup leaves it on; it showed the
-    // Apple logo and progress bar at every boot).
-    if (std::filesystem::exists(root_ + "\\runtime\\config\\runtime-ready.json") &&
-        all.find("REIMS_VGPU_WINDOW = \"0\"") == std::string::npos)
-        reims("set " + vm_ + " --env REIMS_VGPU_WINDOW=0");
+    // Desktop mode with the native Reims Vulkan window enables REIMS_VGPU_WINDOW=1 to avoid
+    // framebuffer readbacks; Seamless and RFB fallback keep the runtime window disabled.
+    if (std::filesystem::exists(root_ + "\\runtime\\config\\runtime-ready.json")) {
+        if (native_reims_window_) {
+            if (all.find("REIMS_VGPU_WINDOW = \"1\"") == std::string::npos ||
+                all.find("REIMS_VGPU_WINDOW_CAPTURE = \"0\"") == std::string::npos) {
+                reims("set " + vm_ + " --env REIMS_VGPU_WINDOW=1 --env REIMS_VGPU_WINDOW_CAPTURE=0");
+            }
+        } else if (all.find("REIMS_VGPU_WINDOW = \"0\"") == std::string::npos) {
+            reims("set " + vm_ + " --env REIMS_VGPU_WINDOW=0");
+        }
+    }
     // WSM's QEMU options, checked against vm.toml itself (setup replaces the extra args, so a
     // marker file could claim options that are gone): frames pushed by QEMU's VNC server, zero
     // writes stored as nothing (so the image can shrink), and two QMP sockets of WSM's own,

@@ -313,6 +313,49 @@ void hide_runtime_windows_once() {
     }, reinterpret_cast<LPARAM>(&pids));
 }
 
+bool is_native_reims_window(HWND h, DWORD target_pid) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    if (pid != target_pid || GetWindow(h, GW_OWNER) != nullptr) return false;
+    wchar_t cls[64]{};
+    GetClassNameW(h, cls, 64);
+    if (wcscmp(cls, L"IME") == 0 || wcscmp(cls, L"MSCTFIME UI") == 0) return false;
+    return (GetWindowLongW(h, GWL_STYLE) & WS_CAPTION) != 0 || GetWindowTextLengthW(h) > 0;
+}
+
+bool has_visible_native_reims_window(uint32_t qemu_pid) {
+    if (!qemu_pid) return false;
+    struct State { DWORD pid; bool visible = false; } state{qemu_pid, false};
+    EnumWindows([](HWND h, LPARAM l) -> BOOL {
+        auto* s = reinterpret_cast<State*>(l);
+        if (is_native_reims_window(h, s->pid) && IsWindowVisible(h)) {
+            s->visible = true;
+            return FALSE;
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&state));
+    return state.visible;
+}
+
+bool set_native_reims_window_visible(uint32_t qemu_pid, bool show) {
+    if (!qemu_pid) return false;
+    struct State { DWORD pid; bool show; bool found = false; } state{qemu_pid, show, false};
+    EnumWindows([](HWND h, LPARAM l) -> BOOL {
+        auto* s = reinterpret_cast<State*>(l);
+        if (!is_native_reims_window(h, s->pid)) return TRUE;
+        s->found = true;
+        if (s->show) {
+            ShowWindow(h, IsIconic(h) ? SW_RESTORE : SW_SHOW);
+            SetForegroundWindow(h);
+        } else {
+            // Reims pauses swapchain rendering while hidden and resumes on show.
+            ShowWindow(h, SW_HIDE);
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&state));
+    return state.found;
+}
+
 std::string json_escape_str(const std::string& s) {
     std::string out;
     out.reserve(s.size() + 16);
@@ -588,6 +631,12 @@ int main() {
     const std::string wsm_root = wsm::core::resolve_wsm_root();
     const auto mode = read_file_text(wsm_root + "\\runtime\\config\\display-mode");
     const bool desktop_mode = mode != "seamless" && mode != "seamless\n" && mode != "seamless\r\n";
+    auto trim_setting = [](std::string s) {
+        while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ')) s.pop_back();
+        return s;
+    };
+    const auto renderer = trim_setting(read_file_text(wsm_root + "\\runtime\\config\\desktop-renderer"));
+    const bool native_reims_renderer = desktop_mode && renderer != "rfb";
     const auto keys = read_file_text(wsm_root + "\\runtime\\config\\desktop-keyboard");
     const bool mac_native_keys = keys == "mac-native" || keys == "mac-native\n" || keys == "mac-native\r\n";
     // Keep existing installations on their legacy registry; isolate new installations so
@@ -612,7 +661,7 @@ int main() {
     vm_cfg.shared_dir = wsm_root + "\\fs";
     ProvisionState provision;
     wsm::runtime::Provisioner provisioner(wsm_root);
-    wsm::runtime::RuntimeHost runtime(wsm_root);
+    wsm::runtime::RuntimeHost runtime(wsm_root, "wsm-default", native_reims_renderer);
     wsm::compositor::RootlessCompositor compositor;
     wsm::services::ClipboardBridge clipboard;
     wsm::services::WasapiAudioBridge audio;
@@ -622,7 +671,8 @@ int main() {
 
     wsm::runtime::GuestBridge guest_bridge(compositor, clipboard, audio);
     // Mac app windows on the Windows desktop (window list over SSH, pixels and input over QMP).
-    wsm::runtime::WindowStreamer streamer(compositor, wsm_root, desktop_mode, mac_native_keys);
+    wsm::runtime::WindowStreamer streamer(compositor, wsm_root, desktop_mode, mac_native_keys,
+                                          wsm::runtime::WindowStreamer::kVncPort, native_reims_renderer);
     std::mutex apps_mu;  // the registry is shared by HTTP requests and the installer thread
     wsm::runtime::AppInstaller installer(wsm_root, runtime, streamer, apps, apps_mu);
 
@@ -909,29 +959,30 @@ int main() {
         }
     }).detach();
 
-    // Keep the macOS runtime invisible: hide any window QEMU or the GPU library opens.
-    // The moment a runtime window is created or shown (an event hook), so macOS's screen never
-    // flashes up while it boots; the poll stays as a safety net.
-    std::thread([] {
-        auto proc = [](HWINEVENTHOOK, DWORD, HWND h, LONG obj, LONG, DWORD, DWORD) {
-            if (obj != OBJID_WINDOW || !h || GetAncestor(h, GA_ROOT) != h) return;
-            DWORD pid = 0;
-            GetWindowThreadProcessId(h, &pid);
-            HANDLE ph = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-            if (!ph) return;
-            wchar_t img[MAX_PATH] = {};
-            DWORD n = MAX_PATH;
-            bool qemu = QueryFullProcessImageNameW(ph, 0, img, &n) && n > 22 &&
-                        _wcsicmp(img + n - 22, L"qemu-system-x86_64.exe") == 0;
-            CloseHandle(ph);
-            if (qemu) hide_runtime_windows_once();
-        };
-        SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, nullptr, proc, 0, 0,
-                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-        MSG m;
-        while (GetMessageW(&m, nullptr, 0, 0) > 0) DispatchMessageW(&m);
-    }).detach();
-    std::thread([] { for (;;) { hide_runtime_windows_once(); Sleep(400); } }).detach();
+    // Keep the macOS runtime invisible in Seamless and RFB fallback modes; in Native Reims mode
+    // the QEMU/SDL3 Vulkan window IS the desktop viewer and must remain visible.
+    if (!native_reims_renderer) {
+        std::thread([] {
+            auto proc = [](HWINEVENTHOOK, DWORD, HWND h, LONG obj, LONG, DWORD, DWORD) {
+                if (obj != OBJID_WINDOW || !h || GetAncestor(h, GA_ROOT) != h) return;
+                DWORD pid = 0;
+                GetWindowThreadProcessId(h, &pid);
+                HANDLE ph = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+                if (!ph) return;
+                wchar_t img[MAX_PATH] = {};
+                DWORD n = MAX_PATH;
+                bool qemu = QueryFullProcessImageNameW(ph, 0, img, &n) && n > 22 &&
+                            _wcsicmp(img + n - 22, L"qemu-system-x86_64.exe") == 0;
+                CloseHandle(ph);
+                if (qemu) hide_runtime_windows_once();
+            };
+            SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, nullptr, proc, 0, 0,
+                            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            MSG m;
+            while (GetMessageW(&m, nullptr, 0, 0) > 0) DispatchMessageW(&m);
+        }).detach();
+        std::thread([] { for (;;) { hide_runtime_windows_once(); Sleep(400); } }).detach();
+    }
 
     // Windows shutting down or restarting: shut macOS down properly first. Killing it mid-flight
     // marks its disk dirty, and the next start then spends many minutes checking the disk.
@@ -1248,6 +1299,9 @@ int main() {
             std::string state = wsm::runtime::rt_state_name(rt.state);
             if (rt.state == wsm::runtime::RtState::Running && !streamer.desktop_ready()) state = "waiting_for_guest";
             if (rt.state == wsm::runtime::RtState::Running && streamer.setup_active() && streamer.setup_needs_attention()) state = "setup_attention";
+            const size_t open_wins = native_reims_renderer
+                ? (has_visible_native_reims_window(rt.pid) ? 1 : 0)
+                : streamer.window_count();
             body << "{\"state\":\"" << state << "\",\"working_set_mb\":" << rt.working_set_mb
                  << ",\"legacy_state\":\"" << vm_state_to_string(st.state)
                  << "\",\"pid\":" << rt.pid
@@ -1256,12 +1310,13 @@ int main() {
                  << ",\"qmp_reachable\":" << (rt.qmp_reachable ? "true" : "false")
                  << ",\"guest_connected\":" << (streamer.watching() ? "true" : "false")
                  << ",\"display_mode\":\"" << (desktop_mode ? "desktop" : "seamless") << "\""
-                 << ",\"open_windows\":" << streamer.window_count()
+                 << ",\"desktop_renderer\":\"" << (native_reims_renderer ? "native-reims" : "rfb") << "\""
+                 << ",\"open_windows\":" << open_wins
                  << ",\"last_error\":\"" << json_escape_str(st.last_error) << "\""
                  << ",\"qemu_log_tail\":\"" << json_escape_str(vm.read_qemu_log_tail(25)) << "\""
                  << ",\"vcpus\":" << runtime_size().first
                  << ",\"ram_mb\":" << runtime_size().second
-                 << ",\"headless\":" << (vm_cfg.headless ? "true" : "false")
+                 << ",\"headless\":" << (!native_reims_renderer && vm_cfg.headless ? "true" : "false")
                  << ",\"reims_vgpu\":" << (vm_cfg.enable_reims_vgpu ? "true" : "false")
                  << ",\"compositor_gpu\":\"" << json_escape_str(compositor.gpu_adapter_name())
                  << "\",\"audio_device\":\"" << json_escape_str(audio.device_name())
@@ -1274,14 +1329,29 @@ int main() {
             if (!desktop_mode) start_error = "Restart WSM Desktop with Desktop mode selected.";
             else if (!std::filesystem::exists(wsm_root + "\\runtime\\config\\runtime-ready.json") || provisioner.busy())
                 start_error = "Complete macOS setup first.";
-            else if (!compositor.is_running()) start_error = "The DirectComposition device could not start.";
+            else if (!native_reims_renderer && !compositor.is_running())
+                start_error = "The DirectComposition device could not start.";
             else if (runtime.ensure_running(start_error)) {
                 streamer.set_desktop_input_paused(false);
-                if (!streamer.open_desktop()) start_error = "The desktop viewer could not start.";
+                if (native_reims_renderer) {
+                    const auto rt = runtime.status();
+                    if (rt.pid) set_native_reims_window_visible(rt.pid, true);
+                    streamer.open_desktop();
+                } else if (!streamer.open_desktop()) {
+                    start_error = "The desktop viewer could not start.";
+                }
             } else if (start_error.empty()) start_error = "The macOS runtime could not start.";
             const bool ok = start_error.empty();
             resp = http_response(ok ? 200 : 409, ok ? "OK" : "Conflict",
                 ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"" + json_escape_str(start_error) + "\"}");
+        } else if (method == "POST" && path == "/api/desktop/hide") {
+            if (!desktop_mode || !native_reims_renderer) {
+                resp = http_response(409, "Conflict", "{\"ok\":false,\"error\":\"Desktop hide requires Native Reims mode.\"}");
+            } else {
+                const auto rt = runtime.status();
+                const bool hidden = rt.pid && set_native_reims_window_visible(rt.pid, false);
+                resp = http_response(200, "OK", std::string("{\"ok\":true,\"hidden\":") + (hidden ? "true" : "false") + "}");
+            }
         } else if (method == "POST" && path == "/api/vm/start") {
             ++foreground_requests;
             std::string start_err;
@@ -1637,14 +1707,19 @@ int main() {
         } else if (method == "GET" && path == "/api/apps/install/status") {
             resp = http_response(200, "OK", installer.status_json());
         } else if (method == "GET" && path == "/api/stream/status") {
-            const char* transport = streamer.vnc_live() ? "vnc" : desktop_mode ? "waiting" : "screendump";
+            const char* transport = native_reims_renderer ? "native-reims" :
+                (streamer.vnc_live() ? "vnc" : desktop_mode ? "waiting" : "screendump");
+            const size_t open_wins = native_reims_renderer
+                ? (has_visible_native_reims_window(runtime.status().pid) ? 1 : 0)
+                : streamer.window_count();
             resp = http_response(200, "OK", std::string("{\"watching\":") + (streamer.watching() ? "true" : "false") +
                                  ",\"launching\":" + (streamer.launching() ? "true" : "false") +
                                  ",\"setup_active\":" + (streamer.setup_active() ? "true" : "false") +
                                  ",\"setup_needs_attention\":" + (streamer.setup_needs_attention() ? "true" : "false") +
-                                 ",\"windows\":" + std::to_string(streamer.window_count()) +
+                                 ",\"windows\":" + std::to_string(open_wins) +
                                  ",\"frames\":" + std::to_string(streamer.frames_presented()) +
                                  ",\"transport\":\"" + transport + "\"" +
+                                 ",\"desktop_renderer\":\"" + (native_reims_renderer ? "native-reims" : "rfb") + "\"" +
                                  (desktop_mode ? ",\"desktop\":" + streamer.desktop_metrics_json() : "") + "}");
         } else if (method == "GET" && path == "/api/stream/latency") {
             resp = http_response(200, "OK", streamer.latency_json());

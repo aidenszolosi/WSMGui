@@ -249,9 +249,11 @@ uint64_t fnv1a(const uint8_t* d, size_t n, uint64_t h = 1469598103934665603ull) 
 } // namespace
 
 WindowStreamer::WindowStreamer(compositor::RootlessCompositor& compositor, std::string wsm_root,
-                               bool desktop_mode, bool mac_native_keys, uint16_t framebuffer_port)
+                               bool desktop_mode, bool mac_native_keys,
+                               uint16_t framebuffer_port, bool native_reims_window)
     : compositor_(compositor), root_(std::move(wsm_root)), desktop_mode_(desktop_mode),
-      mac_native_keys_(mac_native_keys), framebuffer_port_(framebuffer_port) {
+      mac_native_keys_(mac_native_keys), framebuffer_port_(framebuffer_port),
+      native_reims_window_(desktop_mode && native_reims_window) {
     // The per-frame screendump goes to %TEMP% (normally the system SSD), never to the drive
     // holding the runtime, so frame captures don't compete with macOS's own disk reads.
     char tmp[MAX_PATH] = {};
@@ -669,6 +671,7 @@ void WindowStreamer::start() {
     if (running_.exchange(true)) return;
     std::filesystem::create_directories(root_ + "\\cache\\tmp");
     watch_thread_ = std::thread(&WindowStreamer::watch_loop, this);
+    if (desktop_mode_ && native_reims_window_) return;
     if (desktop_mode_) {
         capture_thread_ = std::thread(&WindowStreamer::desktop_capture_loop, this);
     } else {
@@ -682,7 +685,9 @@ void WindowStreamer::start() {
 }
 
 bool WindowStreamer::open_desktop() {
-    if (!desktop_mode_ || !compositor_.is_running() || !running_) return false;
+    if (!desktop_mode_ || !running_) return false;
+    if (native_reims_window_) return true;
+    if (!compositor_.is_running()) return false;
     desktop_requested_.store(true);
     desktop_activate_.store(true);
     wake_desktop_capture();

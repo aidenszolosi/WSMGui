@@ -29,7 +29,8 @@ struct RtStatus {
 
 class RuntimeHost {
 public:
-    explicit RuntimeHost(std::string wsm_root, std::string vm = "wsm-default");
+    explicit RuntimeHost(std::string wsm_root, std::string vm = "wsm-default",
+                         bool native_reims_window = false);
 
     RtStatus status() const;
     // Running afterwards (resumes a paused runtime or boots one). Returns ms taken.
@@ -61,6 +62,7 @@ private:
     uint32_t pid() const;
 
     std::string root_, vm_, vm_dir_, reims_ctl_;
+    bool native_reims_window_ = false;
     mutable std::mutex mu_;
 };
 
