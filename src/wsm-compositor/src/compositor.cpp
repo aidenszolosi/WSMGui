@@ -62,6 +62,21 @@ uint32_t current_modifiers() {
     return m;
 }
 
+DesktopWindowBounds desktop_start_bounds(int width, int height) {
+    HMONITOR monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONULL);
+    if (!monitor) {
+        POINT cursor{};
+        GetCursorPos(&cursor);
+        monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY);
+    }
+    MONITORINFO info{sizeof(info)};
+    if (!GetMonitorInfoW(monitor, &info)) return {CW_USEDEFAULT, CW_USEDEFAULT, width, height};
+    const RECT& work = info.rcWork;
+    return initial_desktop_window_bounds(width, height, {
+        static_cast<int>(work.left), static_cast<int>(work.top),
+        static_cast<int>(work.right - work.left), static_cast<int>(work.bottom - work.top)});
+}
+
 struct WindowEntry {
     uint64_t window_id = 0;
     uint32_t pid = 0;
@@ -80,6 +95,7 @@ struct WindowEntry {
     bool native_pixels = false;
     bool suppress_release_shortcut = false;
     RECT restored_rect{};
+    WINDOWPLACEMENT desktop_placement{sizeof(WINDOWPLACEMENT)};
     LONG_PTR restored_style = 0;
     uint64_t frames_presented = 0;
 
@@ -333,10 +349,15 @@ struct RootlessCompositor::Impl {
         auto it = windows.find(wid); if (it == windows.end() || it->second->menu) return false;
         auto& entry = *it->second;
         if (!entry.fullscreen) {
-            GetWindowRect(entry.hwnd, &entry.restored_rect);
-            entry.restored_style = GetWindowLongPtrW(entry.hwnd, GWL_STYLE);
             MONITORINFO monitor{sizeof(monitor)};
             if (!GetMonitorInfoW(MonitorFromWindow(entry.hwnd, MONITOR_DEFAULTTONEAREST), &monitor)) return false;
+            if (entry.desktop) {
+                if (!GetWindowPlacement(entry.hwnd, &entry.desktop_placement)) return false;
+                if (IsZoomed(entry.hwnd)) ShowWindow(entry.hwnd, SW_RESTORE);
+            } else {
+                GetWindowRect(entry.hwnd, &entry.restored_rect);
+            }
+            entry.restored_style = GetWindowLongPtrW(entry.hwnd, GWL_STYLE);
             entry.fullscreen = true;
             SetWindowLongPtrW(entry.hwnd, GWL_STYLE, (entry.restored_style & ~(WS_CAPTION | WS_THICKFRAME | WS_BORDER)) | WS_POPUP);
             SetWindowPos(entry.hwnd, HWND_TOP, monitor.rcMonitor.left, monitor.rcMonitor.top,
@@ -345,9 +366,15 @@ struct RootlessCompositor::Impl {
         } else {
             entry.fullscreen = false;
             SetWindowLongPtrW(entry.hwnd, GWL_STYLE, entry.restored_style);
-            const auto display = display_rect(entry);
-            SetWindowPos(entry.hwnd, nullptr, entry.restored_rect.left, entry.restored_rect.top,
-                display.right - display.left, display.bottom - display.top, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOOWNERZORDER);
+            if (entry.desktop) {
+                SetWindowPlacement(entry.hwnd, &entry.desktop_placement);
+                SetWindowPos(entry.hwnd, nullptr, 0, 0, 0, 0,
+                    SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+            } else {
+                const auto display = display_rect(entry);
+                SetWindowPos(entry.hwnd, nullptr, entry.restored_rect.left, entry.restored_rect.top,
+                    display.right - display.left, display.bottom - display.top, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOOWNERZORDER);
+            }
         }
         layout(entry);
         SetForegroundWindow(entry.hwnd);
@@ -511,17 +538,6 @@ struct RootlessCompositor::Impl {
                     if (self->callbacks.on_focus_lost) self->callbacks.on_focus_lost(wid);
                 }
                 break;
-            case WM_SETCURSOR:
-                if (desktop && LOWORD(lParam) == HTCLIENT) {
-                    POINT point{};
-                    GetCursorPos(&point);
-                    ScreenToClient(hwnd, &point);
-                    if (self->map_point(wid, point.x, point.y)) {
-                        SetCursor(nullptr);
-                        return TRUE;
-                    }
-                }
-                break;
             case WM_DROPFILES: {
                 HDROP drop = reinterpret_cast<HDROP>(wParam);
                 std::vector<std::wstring> paths;
@@ -568,7 +584,7 @@ struct RootlessCompositor::Impl {
                 break;
             }
             case WM_NCHITTEST:
-                if (self->callbacks.hit_caption && (GetWindowLongW(hwnd, GWL_STYLE) & WS_POPUP) &&
+                if (!desktop && self->callbacks.hit_caption && (GetWindowLongW(hwnd, GWL_STYLE) & WS_POPUP) &&
                     !(GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE)) {
                     POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
                     ScreenToClient(hwnd, &pt);
@@ -597,6 +613,7 @@ struct RootlessCompositor::Impl {
                 }
                 break;
             case WM_NCLBUTTONDOWN:
+                if (desktop) break;
                 if (wParam == HTMINBUTTON) { ShowWindow(hwnd, SW_MINIMIZE); return 0; }
                 if (wParam == HTMAXBUTTON) { self->toggle_fullscreen(wid); return 0; }
                 if (wParam == HTCLOSE) return 0;
@@ -634,6 +651,7 @@ struct RootlessCompositor::Impl {
                 break;
             case WM_NCRBUTTONDOWN: case WM_NCRBUTTONUP: case WM_NCRBUTTONDBLCLK:
             case WM_NCMBUTTONDOWN: case WM_NCMBUTTONUP: case WM_NCMBUTTONDBLCLK:
+                if (desktop) break;
                 if (self->callbacks.on_mouse_button) {
                     POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
                     ScreenToClient(hwnd, &pt);
@@ -648,9 +666,11 @@ struct RootlessCompositor::Impl {
                 }
                 return 0;
             case WM_NCLBUTTONUP:
+                if (desktop) break;
                 if (wParam == HTMINBUTTON || wParam == HTMAXBUTTON || wParam == HTCLOSE) return 0;
                 break;
             case WM_NCLBUTTONDBLCLK:
+                if (desktop) break;
                 // No Windows maximize (the guest owns the window's size). The second click of a
                 // double-click on the bar goes to the app, which then sees a double-click.
                 if (wParam == HTCAPTION && self->callbacks.on_mouse_button) {
@@ -904,14 +924,21 @@ struct RootlessCompositor::Impl {
             if (menu) ex_style |= WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
             else if (popup) ex_style |= WS_EX_APPWINDOW;
 
-            const auto display = display_rect(*entry);
-            int w = display.right > display.left ? display.right - display.left : 800;
-            int h = display.bottom > display.top ? display.bottom - display.top : 600;
+            int x, y, w, h;
+            if (entry->desktop) {
+                const auto bounds = desktop_start_bounds(desc.bounds.width, desc.bounds.height);
+                x = bounds.x; y = bounds.y; w = bounds.width; h = bounds.height;
+            } else {
+                const auto display = display_rect(*entry);
+                x = display.left; y = display.top;
+                w = display.right > display.left ? display.right - display.left : 800;
+                h = display.bottom > display.top ? display.bottom - display.top : 600;
+            }
             std::wstring wtitle = utf8_to_wide(title.empty() ? "macOS Application (WSM)" : title);
 
             HWND hwnd = CreateWindowExW(
                 ex_style, L"WsmRootlessWindowClass", wtitle.c_str(), style,
-                entry->desktop ? CW_USEDEFAULT : display.left, entry->desktop ? CW_USEDEFAULT : display.top, w, h,
+                x, y, w, h,
                 nullptr, nullptr, GetModuleHandleW(nullptr), nullptr
             );
             if (!hwnd) return;

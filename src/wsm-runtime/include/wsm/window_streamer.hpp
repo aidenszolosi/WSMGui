@@ -21,7 +21,7 @@ namespace wsm::runtime {
 class WindowStreamer {
 public:
     WindowStreamer(compositor::RootlessCompositor& compositor, std::string wsm_root,
-                   bool desktop_mode = false, bool mac_native_keys = false);
+                   bool desktop_mode = false, bool mac_native_keys = false, uint16_t framebuffer_port = kVncPort);
     ~WindowStreamer();
 
     void start();
@@ -78,6 +78,7 @@ public:
     static constexpr uint16_t kVncPort = 5915;
     bool vnc_live() const noexcept { return vnc_live_.load(); }
     bool desktop_mode() const noexcept { return desktop_mode_; }
+    std::string desktop_metrics_json();
     bool open_desktop();
     void set_desktop_input_paused(bool paused) noexcept { desktop_input_paused_.store(paused); }
     static constexpr uint64_t kDesktopId = kIdBase | 0xFFFFFF02u;
@@ -111,6 +112,7 @@ private:
     void setup_assistant_loop();
     void capture_loop();
     void desktop_capture_loop();
+    void wake_desktop_capture();
     void initialize_desktop_session();
     void menubar_loop();
     // Screendumps on their own thread while the user interacts: the next frame is captured
@@ -175,10 +177,17 @@ private:
     std::string ppm_path_;
     const bool desktop_mode_;
     const bool mac_native_keys_;
+    const uint16_t framebuffer_port_;
     std::atomic<bool> desktop_requested_{false};
     std::atomic<bool> desktop_activate_{false};
     std::atomic<bool> desktop_frame_ready_{false};
     std::atomic<bool> desktop_input_paused_{false};
+    std::atomic<uint64_t> desktop_present_retries_{0};
+    std::atomic<int64_t> desktop_rfb_to_present_ms_{-1};
+    std::atomic<int64_t> desktop_last_present_ms_{0};
+    std::atomic<int64_t> desktop_input_ack_ms_{0};
+    std::atomic<int64_t> desktop_input_to_present_ms_{-1};
+    std::atomic<int64_t> desktop_input_sample_ms_{0};
 
     std::atomic<bool> running_{false};
     std::atomic<bool> watching_{false};
@@ -291,6 +300,10 @@ private:
     std::vector<uint8_t> fb_;
     int fb_w_ = 0, fb_h_ = 0;
     bool fb_has_pixels_ = false;  // guarded by fb_mu_
+    bool fb_update_in_progress_ = false;
+    uint64_t fb_raw_bytes_ = 0;   // cumulative desktop payload, guarded by fb_mu_
+    uint64_t fb_full_frame_handoffs_ = 0;
+    int64_t fb_received_ms_ = 0;  // time the most recent raw update was published, guarded by fb_mu_
     int dirty_x0_ = 0x7fffffff, dirty_y0_ = 0x7fffffff, dirty_x1_ = 0, dirty_y1_ = 0;
     std::thread vnc_thread_;
 

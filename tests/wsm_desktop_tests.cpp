@@ -1,4 +1,5 @@
 #include "wsm/runtime_idle.hpp"
+#include "wsm/loopback_http.hpp"
 #include "wsm/window_viewport.hpp"
 
 #include <iostream>
@@ -23,5 +24,30 @@ int main() {
         desktop_absolute_axis(-10, 1920) != 0) return 6;
     if (runtime_idle_ready(true, true, 0, false, 999999, true) ||
         !runtime_idle_ready(true, true, 0, false, 999999, false)) return 7;
+    const auto native_odd = desktop_viewport(121, 111, 100, 120, true);
+    if (native_odd.x != 10 || native_odd.y != -4 || native_odd.width != 100 || native_odd.height != 120) {
+        std::cerr << "Native pixels must align to the client pixel grid when an axis has odd padding or crop\n";
+        return 8;
+    }
+    x = 10; y = 0;
+    if (!viewport_point(native_odd, 100, 120, x, y) || x != 0 || y != 4) return 9;
+    const auto bounded = initial_desktop_window_bounds(1056, 680, {-1600, 45, 900, 600});
+    if (bounded.x != -1600 || bounded.y != 45 || bounded.width != 900 || bounded.height != 600) return 10;
+    const auto centered = initial_desktop_window_bounds(1056, 680, {1920, 30, 1400, 860});
+    if (centered.x != 2092 || centered.y != 120 || centered.width != 1056 || centered.height != 680) return 11;
+    if (!allows_loopback_request("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n") ||
+        !allows_loopback_request("POST /local HTTP/1.1\r\nHost: 127.0.0.1:17421\r\n"
+                                 "Origin: http://127.0.0.1:17421\r\nSec-Fetch-Site: same-origin\r\n\r\n") ||
+        !allows_loopback_request("GET / HTTP/1.1\r\nhOSt: LOCALHOST:17421\r\nSec-Fetch-Site: none\r\n\r\n")) {
+        std::cerr << "Expected the native launcher and Manager requests to be accepted\n";
+        return 12;
+    }
+    if (allows_loopback_request("GET / HTTP/1.1\r\nHost: example.invalid:17421\r\n\r\n") ||
+        allows_loopback_request("POST /local HTTP/1.1\r\nHost: 127.0.0.1:17421\r\nOrigin: null\r\n\r\n") ||
+        allows_loopback_request("GET / HTTP/1.1\r\nHost: 127.0.0.1:17421\r\nSec-Fetch-Site: cross-site\r\n\r\n") ||
+        allows_loopback_request("GET / HTTP/1.1\r\nHost: 127.0.0.1:17421\r\nHost: 127.0.0.1:17421\r\n\r\n")) {
+        std::cerr << "Expected foreign browser origins, hosts and duplicate authority to be rejected\n";
+        return 13;
+    }
     return 0;
 }

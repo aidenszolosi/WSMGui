@@ -7,6 +7,16 @@
 int main() {
     namespace fs = std::filesystem;
     const auto parent = fs::current_path();
+    std::error_code space_error;
+    const auto available = fs::space(parent, space_error).available;
+    if (space_error) {
+        std::cerr << "Unable to check free space for the storage test: " << space_error.message() << '\n';
+        return 1;
+    }
+    if (available < 59700000000ull) {
+        std::cout << "SKIP: WSM storage selection requires 59.7 GB free on the test volume.\n";
+        return 77;
+    }
     const auto base = parent / ("wsm-storage-test-" + std::to_string(GetCurrentProcessId()));
     const auto root = base / "app", target = base / "data with spaces";
     fs::create_directories(root);

@@ -249,9 +249,9 @@ uint64_t fnv1a(const uint8_t* d, size_t n, uint64_t h = 1469598103934665603ull) 
 } // namespace
 
 WindowStreamer::WindowStreamer(compositor::RootlessCompositor& compositor, std::string wsm_root,
-                               bool desktop_mode, bool mac_native_keys)
+                               bool desktop_mode, bool mac_native_keys, uint16_t framebuffer_port)
     : compositor_(compositor), root_(std::move(wsm_root)), desktop_mode_(desktop_mode),
-      mac_native_keys_(mac_native_keys) {
+      mac_native_keys_(mac_native_keys), framebuffer_port_(framebuffer_port) {
     // The per-frame screendump goes to %TEMP% (normally the system SSD), never to the drive
     // holding the runtime, so frame captures don't compete with macOS's own disk reads.
     char tmp[MAX_PATH] = {};
@@ -685,15 +685,42 @@ bool WindowStreamer::open_desktop() {
     if (!desktop_mode_ || !compositor_.is_running() || !running_) return false;
     desktop_requested_.store(true);
     desktop_activate_.store(true);
-    cap_cv_.notify_one();
+    wake_desktop_capture();
     return true;
+}
+
+void WindowStreamer::wake_desktop_capture() {
+    {
+        std::lock_guard<std::mutex> lock(cap_mu_);
+        cap_kick_.store(true);
+    }
+    cap_cv_.notify_one();
+}
+
+std::string WindowStreamer::desktop_metrics_json() {
+    std::lock_guard<std::mutex> lock(fb_mu_);
+    std::ostringstream json;
+    const auto now = now_ms(), latest = desktop_last_present_ms_.load(),
+        input_sample = desktop_input_sample_ms_.load();
+    json << "{\"width\":" << (vnc_live_ ? fb_w_ : 0)
+         << ",\"height\":" << (vnc_live_ ? fb_h_ : 0)
+         << ",\"rfb_raw_bytes\":" << fb_raw_bytes_
+         << ",\"full_frame_handoffs\":" << fb_full_frame_handoffs_
+         << ",\"present_retries\":" << desktop_present_retries_.load()
+         << ",\"rfb_to_present_ms\":" << desktop_rfb_to_present_ms_.load()
+         << ",\"input_ack_to_next_present_ms\":" << desktop_input_to_present_ms_.load()
+         << ",\"last_present_age_ms\":" << (latest ? now - latest : -1)
+         << ",\"input_sample_age_ms\":" << (input_sample ? now - input_sample : -1)
+         << "}";
+    return json.str();
 }
 
 void WindowStreamer::stop() {
     if (!running_.exchange(false)) return;
     if (watch_proc_) TerminateProcess(static_cast<HANDLE>(watch_proc_), 0);
     in_cv_.notify_all();
-    cap_cv_.notify_all();
+    if (desktop_mode_) wake_desktop_capture();
+    else cap_cv_.notify_all();
     {
         std::lock_guard<std::mutex> lock(vnc_sock_mu_);
         if (vnc_sock_ != static_cast<uintptr_t>(INVALID_SOCKET)) shutdown(static_cast<SOCKET>(vnc_sock_), SD_BOTH);
@@ -912,7 +939,7 @@ void WindowStreamer::initialize_desktop_session() {
     if (quick("mkdir -p ~/Library/Caches/WSM/icons ~/Library/Caches/WSM/inbox", nullptr, 15000, false) == 0 &&
         copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-desktop-profile.sh",
                       "Library/Caches/WSM/wsm-desktop-profile.sh")) {
-        if (guest_exec("/bin/sh ~/Library/Caches/WSM/wsm-desktop-profile.sh apply", nullptr, 20000) != 0)
+        if (guest_exec("/bin/sh ~/Library/Caches/WSM/wsm-desktop-profile.sh apply", nullptr, 45000) != 0)
             std::cerr << "[wsmd] Desktop guest profile could not be applied\n";
     }
     mount_share();
@@ -1281,7 +1308,7 @@ uint32_t be32(const uint8_t* p) { return (uint32_t(p[0]) << 24) | (uint32_t(p[1]
 // hundred bytes instead of a 6 MB screen capture. Pixels land straight in fb_ (BGRX).
 void WindowStreamer::vnc_loop() {
     WSADATA wsa{};
-    WSAStartup(MAKEWORD(2, 2), &wsa);
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return;
     const auto wants_framebuffer = [&] { return desktop_mode_ ? desktop_requested_.load() : watching_.load(); };
     while (running_.load()) {
         if (!wants_framebuffer()) { Sleep(100); continue; }
@@ -1289,7 +1316,7 @@ void WindowStreamer::vnc_loop() {
         // VNC connection private to wsmd so a child cannot retain it after this loop closes it.
         SOCKET s = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0,
                               WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
-        sockaddr_in a{}; a.sin_family = AF_INET; a.sin_port = htons(kVncPort);
+        sockaddr_in a{}; a.sin_family = AF_INET; a.sin_port = htons(framebuffer_port_);
         inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
         if (s == INVALID_SOCKET || connect(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0) {
             if (s != INVALID_SOCKET) closesocket(s);
@@ -1347,6 +1374,7 @@ void WindowStreamer::vnc_loop() {
             fb_w_ = w; fb_h_ = h;
             fb_.assign(static_cast<size_t>(w) * h * 4, 0);
             fb_has_pixels_ = false;
+            fb_update_in_progress_ = false;
             dirty_x0_ = dirty_y0_ = INT_MAX;
             dirty_x1_ = dirty_y1_ = 0;
         }
@@ -1366,6 +1394,11 @@ void WindowStreamer::vnc_loop() {
                 int n = be16(b + 1);
                 int dx0 = INT_MAX, dy0 = INT_MAX, dx1 = 0, dy1 = 0;
                 bool resized = false;
+                uint64_t raw_bytes = 0;
+                if (desktop_mode_ && n > 0) {
+                    std::lock_guard<std::mutex> lk(fb_mu_);
+                    fb_update_in_progress_ = true;
+                }
                 for (int i = 0; i < n && ok; ++i) {
                     if (!sock_read(s, b, 12)) { ok = false; break; }
                     int rx = be16(b), ry = be16(b + 2), rw = be16(b + 4), rh = be16(b + 6);
@@ -1375,13 +1408,27 @@ void WindowStreamer::vnc_loop() {
                         const size_t stride = static_cast<size_t>(rw) * 4;
                         row.resize(stride * rh);
                         if (!sock_read(s, row.data(), row.size())) { ok = false; break; }
+                        if (desktop_mode_) raw_bytes += row.size();
                         // Commit a complete rectangle atomically. Per-row recv/locking
                         // produced thousands of syscalls and mixed old/new rows.
                         {
                             std::lock_guard<std::mutex> lk(fb_mu_);
-                            if (rx + rw <= fb_w_ && ry + rh <= fb_h_)
-                                for (int y = 0; y < rh; ++y)
-                                    std::memcpy(&fb_[(static_cast<size_t>(ry + y) * fb_w_ + rx) * 4], row.data() + y * stride, stride);
+                            if (rx + rw <= fb_w_ && ry + rh <= fb_h_) {
+                                if (desktop_mode_ && rw == fb_w_ && rh == fb_h_) {
+                                    // A whole scanout is already contiguous. The receiver reuses the
+                                    // previous allocation for the next update.
+                                    fb_.swap(row);
+                                    ++fb_full_frame_handoffs_;
+                                } else {
+                                    auto* dst = fb_.data() + (static_cast<size_t>(ry) * fb_w_ + rx) * 4;
+                                    if (rw == fb_w_) {
+                                        std::memcpy(dst, row.data(), row.size());
+                                    } else {
+                                        for (int y = 0; y < rh; ++y)
+                                            std::memcpy(dst + static_cast<size_t>(y) * fb_w_ * 4, row.data() + y * stride, stride);
+                                    }
+                                }
+                            }
                         }
                         dx0 = std::min(dx0, rx); dy0 = std::min(dy0, ry);
                         dx1 = std::max(dx1, rx + rw); dy1 = std::max(dy1, ry + rh);
@@ -1398,14 +1445,27 @@ void WindowStreamer::vnc_loop() {
                     } else { ok = false; }                     // never asked for anything else
                 }
                 if (!ok) break;
-                if (dx1 > dx0) {
+                bool desktop_has_damage = false;
+                if (desktop_mode_ || dx1 > dx0) {
                     std::lock_guard<std::mutex> lk(fb_mu_);
-                    dirty_x0_ = std::min(dirty_x0_, dx0); dirty_y0_ = std::min(dirty_y0_, dy0);
-                    dirty_x1_ = std::max(dirty_x1_, dx1); dirty_y1_ = std::max(dirty_y1_, dy1);
-                    fb_has_pixels_ = true;
+                    if (dx1 > dx0) {
+                        dirty_x0_ = std::min(dirty_x0_, dx0); dirty_y0_ = std::min(dirty_y0_, dy0);
+                        dirty_x1_ = std::max(dirty_x1_, dx1); dirty_y1_ = std::max(dirty_y1_, dy1);
+                        fb_has_pixels_ = true;
+                        if (desktop_mode_) {
+                            fb_raw_bytes_ += raw_bytes;
+                            fb_received_ms_ = now_ms();
+                        }
+                    }
+                    fb_update_in_progress_ = false;
+                    desktop_has_damage = dirty_x1_ > dirty_x0_ && dirty_y1_ > dirty_y0_;
                 }
-                cap_kick_.store(true);
-                cap_cv_.notify_one();
+                if (desktop_mode_) {
+                    if (desktop_has_damage || resized) wake_desktop_capture();
+                } else {
+                    cap_kick_.store(true);
+                    cap_cv_.notify_one();
+                }
                 ok = request(!resized);
             } else if (type == 1) {                            // SetColourMapEntries (unused)
                 if (!sock_read(s, b, 5)) break;
@@ -1429,17 +1489,22 @@ void WindowStreamer::vnc_loop() {
         {
             std::lock_guard<std::mutex> lock(fb_mu_);
             fb_has_pixels_ = false;
+            fb_update_in_progress_ = false;
         }
-        cap_cv_.notify_one();
+        if (desktop_mode_) wake_desktop_capture();
+        else cap_cv_.notify_one();
         for (int i = 0; i < 10 && running_.load(); ++i) Sleep(100);
     }
+    WSACleanup();
 }
 
 void WindowStreamer::desktop_capture_loop() {
     constexpr auto title = "WSM Desktop";
     constexpr auto waiting_title = "WSM Desktop - Waiting for macOS";
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     bool visible = false;
     while (running_) {
+        bool retry_present = false;
         if (!desktop_requested_) {
             visible = false;
             desktop_frame_ready_.store(false);
@@ -1460,7 +1525,7 @@ void WindowStreamer::desktop_capture_loop() {
             if (visible && connected) {
                 std::lock_guard<std::mutex> lock(fb_mu_);
                 const bool dirty = dirty_x1_ > dirty_x0_ && dirty_y1_ > dirty_y0_;
-                if (fb_has_pixels_ && (first_frame || dirty)) {
+                if (!fb_update_in_progress_ && fb_has_pixels_ && (first_frame || dirty)) {
                     // Use the opaque framebuffer directly. The swapchain ignores the X byte.
                     // Full refresh after creation, reconnect, or swapchain resize.
                     const bool partial = dirty && !first_frame;
@@ -1468,8 +1533,21 @@ void WindowStreamer::desktop_capture_loop() {
                         partial ? dirty_x0_ : 0, partial ? dirty_y0_ : 0,
                         partial ? dirty_x1_ - dirty_x0_ : 0, partial ? dirty_y1_ - dirty_y0_ : 0);
                     if (presented) {
+                        const auto submitted_ms = now_ms();
+                        desktop_last_present_ms_.store(submitted_ms);
+                        desktop_rfb_to_present_ms_.store(submitted_ms - fb_received_ms_);
+                        auto ack_ms = desktop_input_ack_ms_.load();
+                        if (ack_ms && fb_received_ms_ >= ack_ms &&
+                            desktop_input_ack_ms_.compare_exchange_strong(ack_ms, 0) &&
+                            submitted_ms - ack_ms < 2000) {
+                            desktop_input_to_present_ms_.store(submitted_ms - ack_ms);
+                            desktop_input_sample_ms_.store(submitted_ms);
+                        }
                         dirty_x0_ = dirty_y0_ = INT_MAX;
                         dirty_x1_ = dirty_y1_ = 0;
+                    } else {
+                        ++desktop_present_retries_;
+                        retry_present = true;
                     }
                 }
             }
@@ -1482,7 +1560,7 @@ void WindowStreamer::desktop_capture_loop() {
             }
         }
         std::unique_lock<std::mutex> lock(cap_mu_);
-        cap_cv_.wait_for(lock, std::chrono::milliseconds(visible ? 16 : 100), [&] {
+        cap_cv_.wait_for(lock, std::chrono::milliseconds(retry_present ? 16 : 150), [&] {
             return !running_ || desktop_activate_.load() || cap_kick_.exchange(false);
         });
     }
@@ -1845,7 +1923,11 @@ void WindowStreamer::input_loop() {
             cadence.delivered(events, now_ms());
             if (events.find("\"down\"") != std::string::npos) {
                 // Capture after delivery, not before QEMU receives the click/key.
-                diag_wait_.store(true); cap_kick_.store(true); cap_cv_.notify_one();
+                if (desktop_mode_) {
+                    if (events.find("\"down\":true") != std::string::npos) desktop_input_ack_ms_.store(now_ms());
+                } else {
+                    diag_wait_.store(true); cap_kick_.store(true); cap_cv_.notify_one();
+                }
             }
         }
     }
@@ -2283,7 +2365,7 @@ bool WindowStreamer::on_window_action(const proto::WindowActionEvent& ev) {
             desktop_requested_.store(false);
             desktop_frame_ready_.store(false);
             on_focus_lost();
-            cap_cv_.notify_one();
+            wake_desktop_capture();
         }
         return true;
     }

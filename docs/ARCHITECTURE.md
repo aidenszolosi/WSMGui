@@ -11,6 +11,17 @@ The upstream installer stages the manager WebView2 UI, daemon, launchers, guest 
 - **Input.** A single aspect-preserving viewport drives both the visual transform and pointer conversion. It maps physical Win32 client pixels straight to the QEMU tablet's 0–32767 coordinate space, independent of macOS logical points. The shared QMP queue delivers keyboard and mouse reports. Desktop mode omits guest focus manipulation and the seamless close heuristics.
 - **Session.** Desktop mode omits the seamless crop, dump, menu, fullscreen enforcement and Setup Assistant workers. The guest SSH watcher keeps clipboard and shared-drive integration. The RFB connection can present the boot or login screen before SSH is ready. Closing the viewer hides it and leaves macOS running. A startup setting selects Seamless mode.
 
+~~~mermaid
+flowchart LR
+    Mac[macOS desktop] --> Reims[Reims graphics and QEMU scanout]
+    Reims --> RFB[Loopback RFB]
+    RFB --> FB[Host BGRX framebuffer]
+    FB --> Desktop[DirectComposition desktop window]
+    Desktop --> Input[Win32 input and viewport mapping]
+    Input --> QMP[QMP tablet and keyboard]
+    QMP --> Mac
+~~~
+
 ## Presentation choices
 
 | Path | Pacing and overhead | Input, scaling, and lifecycle | Maintenance |
@@ -25,6 +36,6 @@ Reims source references include its [display controls](https://github.com/steelb
 
 ## Guest profile v1
 
-The desktop profile removes recognized legacy Dock suppression values and Finder's WSM desktop suppression. It journals each changed key in the guest user's Library. Rollback restores missing values from that journal and preserves explicit values set since application. Reconnecting leaves the versioned profile in place. The existing solid wallpaper can be changed in macOS System Settings. The desktop watcher leaves the setting alone.
+The desktop profile removes recognized legacy Dock suppression values and Finder's WSM desktop suppression. It journals each changed key in the guest user's Library. Rollback restores missing values from that journal and preserves explicit values set since application. Desktop.2 also replaces the generated WSM backdrop with a readable built-in default and journals the replacement. Later user wallpaper choices survive reconnects and rollback.
 
 The profile keeps existing launchd overrides. Spotlight, WindowManager settings, widgets, dynamic wallpaper services, and similar changes need individual validation on a test guest. WSM Desktop touches the existing user preference domains and its own state directory on the Data volume.
