@@ -2,6 +2,8 @@ WSM — Windows Subsystem for macOS
 Copyright 2026 mxhm11cr and WSM contributors
 https://github.com/mxhm11cr/WSM
 
+WSM Desktop includes modified WSM software. See CHANGELOG.md for the fork changes.
+
 Original WSM code and documentation are licensed under Apache-2.0, unless a
 file states otherwise. Preserve applicable copyright, license and attribution
 notices when redistributing it, and identify modified files as required by

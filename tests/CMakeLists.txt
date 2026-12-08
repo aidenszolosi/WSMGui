@@ -39,6 +39,11 @@ add_executable(wsm_desktop_tests wsm_desktop_tests.cpp)
 target_link_libraries(wsm_desktop_tests PRIVATE wsm-appman)
 add_test(NAME wsm_desktop_tests COMMAND wsm_desktop_tests)
 
+add_executable(wsm_desktop_rfb_tests wsm_desktop_rfb_tests.cpp)
+target_link_libraries(wsm_desktop_rfb_tests PRIVATE wsm-appman)
+add_test(NAME wsm_desktop_rfb_tests COMMAND wsm_desktop_rfb_tests)
+set_tests_properties(wsm_desktop_rfb_tests PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+
 find_program(WSM_DESKTOP_TEST_BASH NAMES bash PATHS "C:/Program Files/Git/bin" NO_DEFAULT_PATH)
 if(WSM_DESKTOP_TEST_BASH)
     add_test(NAME wsm_desktop_profile_tests COMMAND "${WSM_DESKTOP_TEST_BASH}"

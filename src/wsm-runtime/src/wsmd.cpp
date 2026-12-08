@@ -1206,7 +1206,7 @@ int main() {
         } else if (method == "GET" && path == "/ui/app.js") {
             resp = http_response(200, "OK", read_file_text(ui_dir + "\\app.js"), "application/javascript; charset=utf-8");
         } else if (method == "GET" && path == "/api/health") {
-            resp = http_response(200, "OK", "{\"status\":\"ok\",\"version\":\"0.2.6-desktop.1\",\"service\":\"wsm-desktop\"}");
+            resp = http_response(200, "OK", "{\"status\":\"ok\",\"version\":\"0.2.6-desktop.3\",\"service\":\"wsm-desktop\"}");
         } else if (method == "GET" && path == "/api/share") {
             resp = http_response(200, "OK", std::string("{\"enabled\":") + (share.enabled() ? "true" : "false") +
                                  ",\"mac_path\":\"~/Windows\"}");
@@ -1384,7 +1384,7 @@ int main() {
                 resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_escape_str(res_err) + "\"}");
             }
         } else if (method == "GET" && path == "/api/update/status") {
-            resp = http_response(200, "OK", "{\"current\":\"0.2.6-desktop.1\",\"disabled\":true}");
+            resp = http_response(200, "OK", "{\"current\":\"0.2.6-desktop.3\",\"disabled\":true}");
         } else if (method == "POST" && path.rfind("/api/update/", 0) == 0) {
             resp = http_response(409, "Conflict", "{\"ok\":false,\"error\":\"This experimental build uses manual updates.\"}");
         } else if (method == "POST" && path == "/api/vm/compact" && desktop_mode) {
@@ -1635,13 +1635,15 @@ int main() {
         } else if (method == "GET" && path == "/api/apps/install/status") {
             resp = http_response(200, "OK", installer.status_json());
         } else if (method == "GET" && path == "/api/stream/status") {
+            const char* transport = streamer.vnc_live() ? "vnc" : desktop_mode ? "waiting" : "screendump";
             resp = http_response(200, "OK", std::string("{\"watching\":") + (streamer.watching() ? "true" : "false") +
                                  ",\"launching\":" + (streamer.launching() ? "true" : "false") +
                                  ",\"setup_active\":" + (streamer.setup_active() ? "true" : "false") +
                                  ",\"setup_needs_attention\":" + (streamer.setup_needs_attention() ? "true" : "false") +
                                  ",\"windows\":" + std::to_string(streamer.window_count()) +
                                  ",\"frames\":" + std::to_string(streamer.frames_presented()) +
-                                 ",\"transport\":\"" + (streamer.vnc_live() ? "vnc" : "screendump") + "\"}");
+                                 ",\"transport\":\"" + transport + "\"" +
+                                 (desktop_mode ? ",\"desktop\":" + streamer.desktop_metrics_json() : "") + "}");
         } else if (method == "GET" && path == "/api/stream/latency") {
             resp = http_response(200, "OK", streamer.latency_json());
         } else if (method == "POST" && path == "/api/stream/key") {

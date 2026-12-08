@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.6-desktop.3
+
+- Apply desktop wallpaper changes through the active macOS user session and retry earlier skipped migrations when the Desktop session reconnects.
+- Use native Windows caption actions, keep new windows inside the monitor's work area, and restore normal or maximized placement from fullscreen.
+- Align native pixel scaling to whole client pixels and publish complete RFB updates. Reuse full-frame receive buffers without an extra CPU copy.
+- Verify initial frames, dirty updates, resolution changes, disconnection, and reconnection with a hardware compositor test.
+
+## 0.2.6-desktop.2
+
+- Keep the host pointer visible inside the desktop viewport.
+- Replace WSM's generated flat desktop backdrop with the available macOS default image. Journal the migration and honor later user choices.
+- Reduce desktop capture wakeups on idle and input-only activity. Copy full-width RFB updates in one contiguous operation.
+- Add a performance collector and Desktop stream counters for RFB payload, presentation retries and timing.
+
 ## 0.2.6-desktop.1
 
 - Forked WSM v0.2.6 and added a native Desktop viewer with full QEMU scanout, fit and native pixel scaling, fullscreen, and reconnect handling.

@@ -210,7 +210,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     int x = (sw - w) / 2, y = (sh - h) / 2;
 
     HWND hwnd = CreateWindowExW(
-        0, L"WsmNativeManagerWindow", L"WSM",
+        0, L"WsmNativeManagerWindow", L"WSM Desktop Manager",
         WS_OVERLAPPEDWINDOW, x, y, w, h,
         nullptr, nullptr, hInstance, nullptr
     );
