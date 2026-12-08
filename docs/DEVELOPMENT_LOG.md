@@ -1,5 +1,9 @@
 # WSMGui development log
 
+## Desktop.3 and GitHub setup
+
+The existing test installation matches the Desktop.3 binaries. This revision restores the recognized macOS wallpaper in the graphical session, keeps the Windows pointer available, uses native Windows title-bar controls, and removes an extra CPU copy for complete framebuffer updates. The private GitHub repository now has the tested implementation on its setup branch. Windows CI covers x64 binaries on x64 and Arm hosts. [Changelog](../CHANGELOG.md) · [Live verification](TESTING.md)
+
 ## 2026-12-07 · Architecture and prototype
 
 The objective is a native Windows window that can boot and interact with the full macOS desktop from an existing WSM installation. Windows integration for individual Mac apps remains available in Seamless mode.

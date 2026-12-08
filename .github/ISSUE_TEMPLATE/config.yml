@@ -7,5 +7,5 @@ contact_links:
     url: https://github.com/mxhm11cr/WSM/security/advisories/new
     about: Do not post vulnerabilities, credentials or exploit details publicly.
   - name: Diagnostic instructions and support
-    url: https://github.com/mxhm11cr/WSM/blob/main/SUPPORT.md
+    url: https://github.com/aidenszolosi/WSMGui/blob/main/SUPPORT.md
     about: Find the setup logs, optional PPM screens and WSM diagnostic report.

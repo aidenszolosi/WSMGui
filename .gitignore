@@ -50,6 +50,7 @@ __pycache__/
 .vs/
 .vscode/
 *.user
+CMakeUserPresets.json
 
 # Per-machine runtime state and secrets (guest SSH key and password), never committed.
 runtime/base/
@@ -81,3 +82,5 @@ runtime/config/auto-update
 runtime/config/ui-scale
 runtime/config/idle-shutdown
 runtime/config/installer-path.txt
+runtime/config/display-mode
+runtime/config/desktop-keyboard

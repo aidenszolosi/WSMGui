@@ -2,7 +2,7 @@ name: WSM CI
 
 on:
   push:
-    branches: [main, "wsm-desktop/**"]
+    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -16,28 +16,40 @@ concurrency:
 
 jobs:
   windows:
-    name: Windows build and headless tests
-    runs-on: windows-2022
+    name: Windows x64 build and headless tests (${{ matrix.host }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: x64
+            runner: windows-2022
+            generator: Visual Studio 17 2022
+          - host: ARM64 emulation
+            runner: windows-11-arm
+            generator: Visual Studio 18 2026
     timeout-minutes: 20
     steps:
       - name: Check out source
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Obtain pinned WebView2 SDK
         shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $version = '1.0.4370.26'
-          $url = "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$version/microsoft.web.webview2.$version.nupkg"
-          Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP/webview2.zip"
-          Expand-Archive -LiteralPath "$env:RUNNER_TEMP/webview2.zip" -DestinationPath third_party/webview2
+        run: ./scripts/get-webview2-sdk.ps1
       - name: Configure
-        run: cmake -S . -B build/ci -G "Visual Studio 17 2022" -A x64
+        shell: pwsh
+        env:
+          WSM_GENERATOR: ${{ matrix.generator }}
+        run: |
+          $gitRoot = Split-Path (Split-Path (Get-Command git).Source -Parent) -Parent
+          $bash = Join-Path $gitRoot 'bin/bash.exe'
+          if (!(Test-Path -LiteralPath $bash)) { throw "Git Bash is missing at $bash." }
+          cmake -S . -B build/ci -G "$env:WSM_GENERATOR" -A x64 "-DWSM_DESKTOP_TEST_BASH=$bash"
       - name: Build native targets
         run: cmake --build build/ci --config Release --parallel
       - name: Run headless tests
-        run: ctest --test-dir build/ci -C Release --output-on-failure -R "^(wsm_app_sync_tests|wsm_child_process_tests|wsm_qmp_input_tests|wsm_qmp_inheritance_tests|wsm_runtime_storage_tests|wsm_desktop_tests|wsm_desktop_profile_tests)$"
+        run: ctest --test-dir build/ci -C Release --output-on-failure --no-tests=error -L headless
       - name: Check required project notices
         shell: pwsh
         run: |

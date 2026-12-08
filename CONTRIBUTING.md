@@ -1,7 +1,6 @@
-# Contributing to WSM
+# Contributing to WSMGui
 
-Thank you for helping improve WSM. It is still actively developed; preserving
-working installations matters more than merging changes quickly.
+Thank you for helping improve WSMGui. Build from a clean checkout and use a separate Desktop test installation. [Build and test setup](docs/BUILDING.md)
 
 ## Before starting
 
@@ -52,11 +51,7 @@ approval or its testing evidence. Maintainers review compatibility, scope,
 diagnostics and regression risk, and may request changes or further testing.
 Submission does not guarantee acceptance, even when checks pass.
 
-The `Windows build and headless tests` CI check builds the native targets and
-runs selected tests that do not need a live macOS guest or desktop/GPU testing.
-It is **not** proof that installation, rendering, input or a real device works.
-Those workflows still need manual verification. There is no automatic merge
-based solely on checked boxes or a green build.
+The Windows CI jobs build and run the x64 host programs on x64 and Windows 11 Arm runners. Headless checks cover the host code. Installation, rendering, input, and real devices still need live Windows and macOS testing.
 
 ## Licensing and attribution
 
