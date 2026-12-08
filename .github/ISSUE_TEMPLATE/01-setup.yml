@@ -1,5 +1,5 @@
-name: Setup or installation problem
-description: macOS download, installation, retry, first boot or first sign-in fails.
+name: Preview setup or startup problem
+description: The preview failed to start or could not open the copied runtime.
 title: "[Setup]: "
 labels: [bug]
 body:
@@ -19,8 +19,8 @@ body:
   - type: input
     id: version
     attributes:
-      label: WSM version and download source
-      placeholder: "Example: 0.2.5, GitHub release installer"
+      label: WSMGui version and download source
+      placeholder: "Example: 0.2.6-desktop.4 from GitHub Releases"
     validations:
       required: true
   - type: textarea
@@ -35,9 +35,9 @@ body:
     attributes:
       label: Installation attempt
       options:
-        - Fresh macOS setup
-        - Retry or resume after a failed setup
-        - Upgrade of an existing WSM installation
+        - First launch with a copied WSM v0.2.6 installation
+        - Reopen or resume the preview
+        - Update of an existing test copy
         - Other or unsure
     validations:
       required: true
@@ -58,15 +58,15 @@ body:
   - type: textarea
     id: provision
     attributes:
-      label: provision.log
-      description: Attach <WSM root>/logs/provision.log, paste relevant text, or explain why the log is unavailable. Do not just paste a screenshot of the progress percentage.
+      label: Relevant startup log
+      description: Paste relevant lines from logs/runtime.log or logs/window-stream.log if available.
     validations:
-      required: true
+      required: false
   - type: textarea
     id: screen
     attributes:
-      label: PPM screen — optional, strongly recommended
-      description: Attach the corresponding installer-error-screen.ppm, last-installer-screen.ppm, last-signin-screen.ppm or prov_screen.ppm if present. ZIP the PPM if needed. A matching screen greatly helps diagnosis.
+      label: Screenshot or error message
+      description: Include only the preview window or non-private error text.
     validations:
       required: false
   - type: textarea

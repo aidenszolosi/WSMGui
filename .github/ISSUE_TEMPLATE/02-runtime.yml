@@ -1,6 +1,6 @@
-name: WSM runtime or Mac app problem
-description: App launching, windows, input, performance, sharing, updates or devices.
-title: "[Runtime]: "
+name: Desktop, input or performance problem
+description: Report a WSMGui display, cursor, keyboard, window or performance issue.
+title: "[Desktop]: "
 labels: [bug]
 body:
   - type: markdown
@@ -19,7 +19,7 @@ body:
   - type: input
     id: versions
     attributes:
-      label: WSM and Windows versions
+      label: WSMGui and Windows versions
     validations:
       required: true
   - type: input
@@ -52,10 +52,10 @@ body:
   - type: textarea
     id: diagnostics
     attributes:
-      label: WSM diagnostic report
-      description: In WSM Settings save a diagnostic report and attach WSM-diagnostics-*.txt plus relevant companion images. If export fails, explain and provide available logs. Remove private data first.
+      label: Relevant diagnostic output
+      description: Include the performance JSON or relevant log lines when available. Review any attachment for private data.
     validations:
-      required: true
+      required: false
   - type: textarea
     id: evidence
     attributes:

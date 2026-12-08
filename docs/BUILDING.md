@@ -1,4 +1,4 @@
-# Build and try WSM Desktop
+# Build WSMGui from source
 
 ## Configure and build
 
