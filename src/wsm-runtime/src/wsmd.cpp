@@ -21,6 +21,7 @@
 #include "wsm/usb_passthrough.hpp"
 #include "wsm/runtime_storage.hpp"
 #include "wsm/runtime_idle.hpp"
+#include "wsm/loopback_http.hpp"
 #include "wsm/version.hpp"
 #include "wsm/vm_guest_detect.hpp"
 #include <shobjidl.h>
@@ -175,9 +176,8 @@ std::string http_response(int code, const std::string& status, const std::string
     std::ostringstream oss;
     oss << "HTTP/1.1 " << code << " " << status << "\r\n"
         << "Content-Type: " << content_type << "\r\n"
-        << "Access-Control-Allow-Origin: *\r\n"
-        << "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n"
-        << "Access-Control-Allow-Headers: Content-Type\r\n"
+        << "Cross-Origin-Resource-Policy: same-origin\r\n"
+        << "X-Frame-Options: DENY\r\n"
         << "Content-Length: " << body.size() << "\r\n"
         << "Connection: close\r\n\r\n"
         << body;
@@ -1041,7 +1041,9 @@ int main() {
         std::string resp;
         std::lock_guard<std::mutex> lock(api_mutex);
 
-        if (method == "OPTIONS") {
+        if (!wsm::runtime::allows_loopback_request(req)) {
+            resp = http_response(403, "Forbidden", "{\"error\":\"local_origin_required\"}");
+        } else if (method == "OPTIONS") {
             resp = http_response(204, "No Content", "");
         } else if (method == "GET" && (path == "/" || path == "/index.html")) {
             std::string html = read_file_text(ui_dir + "\\index.html");
@@ -1206,7 +1208,7 @@ int main() {
         } else if (method == "GET" && path == "/ui/app.js") {
             resp = http_response(200, "OK", read_file_text(ui_dir + "\\app.js"), "application/javascript; charset=utf-8");
         } else if (method == "GET" && path == "/api/health") {
-            resp = http_response(200, "OK", "{\"status\":\"ok\",\"version\":\"0.2.6-desktop.3\",\"service\":\"wsm-desktop\"}");
+            resp = http_response(200, "OK", "{\"status\":\"ok\",\"version\":\"0.2.6-desktop.4\",\"service\":\"wsm-desktop\"}");
         } else if (method == "GET" && path == "/api/share") {
             resp = http_response(200, "OK", std::string("{\"enabled\":") + (share.enabled() ? "true" : "false") +
                                  ",\"mac_path\":\"~/Windows\"}");
@@ -1384,7 +1386,7 @@ int main() {
                 resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_escape_str(res_err) + "\"}");
             }
         } else if (method == "GET" && path == "/api/update/status") {
-            resp = http_response(200, "OK", "{\"current\":\"0.2.6-desktop.3\",\"disabled\":true}");
+            resp = http_response(200, "OK", "{\"current\":\"0.2.6-desktop.4\",\"disabled\":true}");
         } else if (method == "POST" && path.rfind("/api/update/", 0) == 0) {
             resp = http_response(409, "Conflict", "{\"ok\":false,\"error\":\"This experimental build uses manual updates.\"}");
         } else if (method == "POST" && path == "/api/vm/compact" && desktop_mode) {

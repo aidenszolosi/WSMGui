@@ -1,4 +1,5 @@
 #include "wsm/runtime_idle.hpp"
+#include "wsm/loopback_http.hpp"
 #include "wsm/window_viewport.hpp"
 
 #include <iostream>
@@ -34,5 +35,19 @@ int main() {
     if (bounded.x != -1600 || bounded.y != 45 || bounded.width != 900 || bounded.height != 600) return 10;
     const auto centered = initial_desktop_window_bounds(1056, 680, {1920, 30, 1400, 860});
     if (centered.x != 2092 || centered.y != 120 || centered.width != 1056 || centered.height != 680) return 11;
+    if (!allows_loopback_request("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n") ||
+        !allows_loopback_request("POST /local HTTP/1.1\r\nHost: 127.0.0.1:17421\r\n"
+                                 "Origin: http://127.0.0.1:17421\r\nSec-Fetch-Site: same-origin\r\n\r\n") ||
+        !allows_loopback_request("GET / HTTP/1.1\r\nhOSt: LOCALHOST:17421\r\nSec-Fetch-Site: none\r\n\r\n")) {
+        std::cerr << "Expected the native launcher and Manager requests to be accepted\n";
+        return 12;
+    }
+    if (allows_loopback_request("GET / HTTP/1.1\r\nHost: example.invalid:17421\r\n\r\n") ||
+        allows_loopback_request("POST /local HTTP/1.1\r\nHost: 127.0.0.1:17421\r\nOrigin: null\r\n\r\n") ||
+        allows_loopback_request("GET / HTTP/1.1\r\nHost: 127.0.0.1:17421\r\nSec-Fetch-Site: cross-site\r\n\r\n") ||
+        allows_loopback_request("GET / HTTP/1.1\r\nHost: 127.0.0.1:17421\r\nHost: 127.0.0.1:17421\r\n\r\n")) {
+        std::cerr << "Expected foreign browser origins, hosts and duplicate authority to be rejected\n";
+        return 13;
+    }
     return 0;
 }

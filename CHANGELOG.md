@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.6-desktop.4
+
+- Restrict browser requests to the local Manager origin and preserve the native loopback clients.
+- Add a developer preview package, setup guide, and compatibility and support information.
+
 ## 0.2.6-desktop.3
 
 - Apply desktop wallpaper changes through the active macOS user session and retry earlier skipped migrations when the Desktop session reconnects.
