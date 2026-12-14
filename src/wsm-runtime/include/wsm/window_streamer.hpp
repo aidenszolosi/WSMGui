@@ -22,7 +22,7 @@ class WindowStreamer {
 public:
     WindowStreamer(compositor::RootlessCompositor& compositor, std::string wsm_root,
                    bool desktop_mode = false, bool mac_native_keys = false,
-                   uint16_t framebuffer_port = kVncPort, bool native_reims_window = false);
+                   uint16_t framebuffer_port = kVncPort);
     ~WindowStreamer();
 
     void start();
@@ -79,7 +79,7 @@ public:
     static constexpr uint16_t kVncPort = 5915;
     bool vnc_live() const noexcept { return vnc_live_.load(); }
     bool desktop_mode() const noexcept { return desktop_mode_; }
-    bool native_reims_window() const noexcept { return native_reims_window_; }
+    void close_desktop();
     std::string desktop_metrics_json();
     bool open_desktop();
     void set_desktop_input_paused(bool paused) noexcept { desktop_input_paused_.store(paused); }
@@ -180,7 +180,6 @@ private:
     const bool desktop_mode_;
     const bool mac_native_keys_;
     const uint16_t framebuffer_port_;
-    const bool native_reims_window_;
     std::atomic<bool> desktop_requested_{false};
     std::atomic<bool> desktop_activate_{false};
     std::atomic<bool> desktop_frame_ready_{false};

@@ -10,6 +10,7 @@ add_library(wsm-appman STATIC
     src/app_installer.cpp
     src/webdav_server.cpp
     src/updater.cpp
+    src/macos27_build.cpp
 )
 target_include_directories(wsm-appman PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"

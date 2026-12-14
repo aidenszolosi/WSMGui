@@ -1351,7 +1351,14 @@ bool RootlessCompositor::set_window_identity(uint64_t window_id, const std::stri
         if (SUCCEEDED(SHGetPropertyStoreForWindow(hwnd, IID_PPV_ARGS(&props)))) {
             PROPVARIANT pv;
             // The relaunch properties go first, all three together, then the ID they belong to.
-            if (!relaunch_command.empty() && !display_name.empty() && !icon_path.empty()) {
+            // Without the app's own icon the relaunch command's program (wsmlaunch.exe, WSM's icon) stands
+            // in: a window with no relaunch command pins wsmd.exe itself to the taskbar (#202).
+            std::string relaunch_icon = icon_path.empty() ? std::string() : icon_path + ",0";
+            if (relaunch_icon.empty() && relaunch_command.size() > 2 && relaunch_command[0] == '"') {
+                const size_t end = relaunch_command.find('"', 1);
+                if (end != std::string::npos) relaunch_icon = relaunch_command.substr(1, end - 1) + ",0";
+            }
+            if (!relaunch_command.empty() && !display_name.empty() && !relaunch_icon.empty()) {
                 auto set = [&](const PROPERTYKEY& key, const std::string& value) {
                     PROPVARIANT v;
                     std::wstring w = utf8_to_wide(value);
@@ -1362,7 +1369,7 @@ bool RootlessCompositor::set_window_identity(uint64_t window_id, const std::stri
                 };
                 set(PKEY_AppUserModel_RelaunchCommand, relaunch_command);
                 set(PKEY_AppUserModel_RelaunchDisplayNameResource, display_name);
-                set(PKEY_AppUserModel_RelaunchIconResource, icon_path + ",0");
+                set(PKEY_AppUserModel_RelaunchIconResource, relaunch_icon);
             }
             std::wstring id = utf8_to_wide(app_user_model_id);
             if (SUCCEEDED(InitPropVariantFromString(id.c_str(), &pv))) {

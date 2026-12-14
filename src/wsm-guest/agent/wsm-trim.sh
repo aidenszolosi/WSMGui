@@ -53,6 +53,14 @@ fi
 # Re-apply whenever a sentinel job is no longer disabled.
 applied() { launchctl print-disabled gui/$U 2>/dev/null | grep -q '"com.apple.tipsd" => disabled' &&
             launchctl print-disabled gui/$U 2>/dev/null | grep -q '"com.apple.suggestd" => disabled'; }
+# Scroll like Windows (#173): macOS' "natural" scrolling turns the wheel and touchpad the other
+# way round. Set once, so a user who turns it back on in macOS keeps it; activateSettings makes
+# it apply now instead of at the next login.
+if [[ ! -f ~/Library/WSM/scroll-direction-set ]]; then
+    defaults write -g com.apple.swipescrolldirection -bool false
+    /System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings -u 2>/dev/null
+    mkdir -p ~/Library/WSM && touch ~/Library/WSM/scroll-direction-set
+fi
 [[ "$1" != "--force" && -f $STAMP && "$(cat $STAMP)" == "$VERSION" ]] && applied && { echo "trim: up to date (v$VERSION)"; exit 0; }
 
 user_jobs=(

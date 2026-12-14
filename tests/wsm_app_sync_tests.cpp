@@ -473,6 +473,13 @@ int main() {
     CHECK(read_runtime_password(root.string(), value, error) && value == "original123");
     // A saved password that macOS no longer accepts must not block a change (sudo resets it).
     CHECK(captured_script.find("authonly wsm \"$old\" >/dev/null 2>&1 || exit") == std::string::npos);
+    // macOS refused the new password (#198): it kept the old one, so nothing stays pending and the
+    // message says so instead of "interrupted"; the change goes through the old password first.
+    guest_result = 16; error.clear();
+    CHECK(!change_runtime_password_with_runner(root.string(), "new password 123", error, fake_guest));
+    CHECK(!fs::exists(pending_file));
+    CHECK(error.find("refused") != std::string::npos && error.find("interrupted") == std::string::npos);
+    CHECK(captured_script.find("-passwd /Users/wsm \"$old\" \"$new\"") != std::string::npos);
     guest_result = 255; error.clear();
     CHECK(!change_runtime_password_with_runner(root.string(), "new password 123", error, fake_guest));
     CHECK(fs::exists(pending_file));

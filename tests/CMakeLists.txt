@@ -57,6 +57,11 @@ set_tests_properties(wsm_app_sync_tests wsm_child_process_tests wsm_qmp_input_te
     wsm_qmp_inheritance_tests wsm_runtime_storage_tests wsm_desktop_tests
     PROPERTIES LABELS headless)
 
+add_executable(wsm_macos27_tests wsm_macos27_tests.cpp)
+target_include_directories(wsm_macos27_tests PRIVATE ../src/wsm-runtime/include)
+add_test(NAME wsm_macos27_tests COMMAND wsm_macos27_tests)
+set_tests_properties(wsm_macos27_tests PROPERTIES LABELS headless)
+
 find_program(WSM_TEST_BASH NAMES bash PATHS "${PROJECT_SOURCE_DIR}/toolchains/msys64/usr/bin" NO_DEFAULT_PATH)
 if(WSM_TEST_BASH)
     add_executable(wsm_recovery_script_tests wsm_recovery_script_tests.cpp)
@@ -65,4 +70,10 @@ if(WSM_TEST_BASH)
     add_test(NAME wsm_stage_installer_tests COMMAND "${WSM_TEST_BASH}"
         "${CMAKE_CURRENT_SOURCE_DIR}/wsm-stage-installer-tests.sh"
         "${PROJECT_SOURCE_DIR}/src/wsm-guest/provision/wsm-stage-installer.sh")
+    set_tests_properties(wsm_recovery_script_tests wsm_stage_installer_tests PROPERTIES LABELS headless)
 endif()
+
+add_executable(wsm_graphics_fallback_tests wsm_graphics_fallback_tests.cpp)
+target_include_directories(wsm_graphics_fallback_tests PRIVATE ../src/wsm-runtime/include)
+add_test(NAME wsm_graphics_fallback_tests COMMAND wsm_graphics_fallback_tests)
+set_tests_properties(wsm_graphics_fallback_tests PROPERTIES LABELS headless)

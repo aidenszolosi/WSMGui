@@ -31,8 +31,19 @@
 #include <cstdlib>
 #include <cctype>
 #include <set>
+#include <iterator>
 
 namespace wsm::runtime {
+
+namespace {
+// The runtime starts macOS 27 (the macOS 27 build or Settings' check wrote macos27.json saying so).
+bool macos27_runtime_at(const std::string& root) {
+    std::ifstream f(root + "\\runtime\\config\\macos27.json", std::ios::binary);
+    std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    return text.find("\"macos27\":true") != std::string::npos;
+}
+}
+
 
 namespace {
 
@@ -250,10 +261,9 @@ uint64_t fnv1a(const uint8_t* d, size_t n, uint64_t h = 1469598103934665603ull) 
 
 WindowStreamer::WindowStreamer(compositor::RootlessCompositor& compositor, std::string wsm_root,
                                bool desktop_mode, bool mac_native_keys,
-                               uint16_t framebuffer_port, bool native_reims_window)
+                               uint16_t framebuffer_port)
     : compositor_(compositor), root_(std::move(wsm_root)), desktop_mode_(desktop_mode),
-      mac_native_keys_(mac_native_keys), framebuffer_port_(framebuffer_port),
-      native_reims_window_(desktop_mode && native_reims_window) {
+      mac_native_keys_(mac_native_keys), framebuffer_port_(framebuffer_port) {
     // The per-frame screendump goes to %TEMP% (normally the system SSD), never to the drive
     // holding the runtime, so frame captures don't compete with macOS's own disk reads.
     char tmp[MAX_PATH] = {};
@@ -671,7 +681,6 @@ void WindowStreamer::start() {
     if (running_.exchange(true)) return;
     std::filesystem::create_directories(root_ + "\\cache\\tmp");
     watch_thread_ = std::thread(&WindowStreamer::watch_loop, this);
-    if (desktop_mode_ && native_reims_window_) return;
     if (desktop_mode_) {
         capture_thread_ = std::thread(&WindowStreamer::desktop_capture_loop, this);
     } else {
@@ -686,12 +695,22 @@ void WindowStreamer::start() {
 
 bool WindowStreamer::open_desktop() {
     if (!desktop_mode_ || !running_) return false;
-    if (native_reims_window_) return true;
     if (!compositor_.is_running()) return false;
     desktop_requested_.store(true);
     desktop_activate_.store(true);
     wake_desktop_capture();
     return true;
+}
+
+void WindowStreamer::close_desktop() {
+    if (!desktop_requested_.exchange(false)) return;
+    desktop_activate_.store(false);
+    release_held_input(true);
+    {
+        std::lock_guard<std::mutex> lock(vnc_sock_mu_);
+        if (vnc_sock_ != static_cast<uintptr_t>(INVALID_SOCKET)) shutdown(static_cast<SOCKET>(vnc_sock_), SD_BOTH);
+    }
+    wake_desktop_capture();
 }
 
 void WindowStreamer::wake_desktop_capture() {
@@ -817,7 +836,11 @@ void WindowStreamer::watch_loop() {
             // slow boot (USB drive, load 100+) kept it at the login window for ~50 s once.
             // An emulated runtime (arm64 PCs, TCG) takes several minutes to get there: restarting
             // it at 2 minutes started its boot over (measured: still at loginwindow at 120 s).
-            static const long login_limit = wsm::core::runtime_emulated() ? 600 : 120;
+            // macOS 27 signs in by itself too, but its first sign-in after a boot runs under Liberator's
+            // translator: ~9 minutes on an SSD, ~27 on a hard disk. Restarting it at 2 minutes started
+            // the boot over and over, so it never reached the desktop.
+            static const long base_limit = wsm::core::runtime_emulated() ? 600 : 120;
+            const long login_limit = macos27_runtime_at(root_) ? 1800 : base_limit;
             if (age >= login_limit && (last_login_reboot == 0 || now_ms() - last_login_reboot > 600000)) {
                 last_login_reboot = now_ms();
                 std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app)
@@ -1238,7 +1261,7 @@ void WindowStreamer::sync_host_window(GuestWin& g) {
             for (int i = 0; i < 100; ++i) {   // up to 5 s: a busy compositor makes it late
                 Sleep(50);
                 if (compositor_.set_window_identity(id, bundle.empty() ? "" : "WSM.App." + bundle,
-                                                    have_icon ? icon : "", have_icon ? relaunch : "",
+                                                    have_icon ? icon : "", relaunch,
                                                     owner.empty() ? bundle : owner)) break;
             }
         }).detach();
@@ -1337,6 +1360,7 @@ void WindowStreamer::vnc_loop() {
         {
             std::lock_guard<std::mutex> lock(vnc_sock_mu_);
             if (!running_) { closesocket(s); break; }
+            if (!wants_framebuffer()) { closesocket(s); continue; }
             vnc_sock_ = static_cast<uintptr_t>(s);
         }
         DWORD timeout = 3000;
@@ -1535,6 +1559,7 @@ void WindowStreamer::desktop_capture_loop() {
     while (running_) {
         bool retry_present = false;
         if (!desktop_requested_) {
+            if (visible) compositor_.destroy_window(kDesktopId);
             visible = false;
             desktop_frame_ready_.store(false);
         } else {
