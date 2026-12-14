@@ -22,6 +22,10 @@ The preview uses the Windows pointer over the guest display. Native Reims presen
 
 [Open an issue](https://github.com/aidenszolosi/WSMGui/issues/new/choose) · [Collect diagnostics](SUPPORT.md) · [Contribute](CONTRIBUTING.md) · [Report a vulnerability](SECURITY.md)
 
+## Current source
+
+The source includes native Reims desktop presentation, an RFB fallback with hardware cursor support, and the Desktop guest profile for macOS animations, tiling, widgets, and notifications. It incorporates [WSM v0.2.7](https://github.com/mxhm11cr/WSM/releases/tag/v0.2.7), including its installer reuse, USB reconnect, and graphics compatibility changes. Use a completed v0.2.7 runtime for source testing. The preview download above still targets v0.2.6.
+
 ## Upstream and licensing
 
-WSMGui is an independent fork of [WSM v0.2.6](https://github.com/mxhm11cr/WSM/releases/tag/v0.2.6). The preview archive contains Windows host programs, UI files, a guest preferences script and notices. Users provide their own runtime and are responsible for complying with its license. Apple's standard macOS Tahoe license limits its virtualization grant to eligible Apple-branded systems. [Source license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Apple macOS Tahoe license, §2](https://www.apple.com/legal/sla/docs/macOSTahoe.pdf#page=2)
+WSMGui is an independent fork of [WSM](https://github.com/mxhm11cr/WSM). The preview archive contains Windows host programs, UI files, a guest preferences script and notices. Users provide their own runtime and are responsible for complying with its license. Apple's standard macOS Tahoe license limits its virtualization grant to eligible Apple-branded systems. [Source license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Apple macOS Tahoe license, §2](https://www.apple.com/legal/sla/docs/macOSTahoe.pdf#page=2)

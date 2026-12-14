@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.7-desktop.1 (source)
+
+- Merge upstream WSM v0.2.7, including compatible graphics, persistent display settings, USB reconnect, and the experimental macOS 27 workflow.
+- Use the native Reims window for accelerated Desktop sessions and fall back to RFB for compatible graphics. Keep RFB AlphaCursor support and the versioned Desktop profile.
+- Provide a launcher preset for 8 vCPUs, 8 GiB, and 2560×1440 and an optional Ctrl-to-Command helper for the native guest keyboard.
+
 ## 0.2.6-desktop.4
 
 - Restrict browser requests to the local Manager origin and preserve the native loopback clients.

@@ -26,6 +26,13 @@ metal2vulkan-vk-incomplete.patch, applied to steelbrain/metal2vulkan at
 0b0ac58eb0f69ed3b37007fbdf3b135a46f90699 (vkEnumeratePhysicalDevices taking VK_INCOMPLETE
 from the count query: hybrid AMD + NVIDIA laptops, WSM issue #161), used by the build through
 reims-vgpu-use-patched-metal2vulkan.patch (a Cargo [patch] to that local copy).
+metal2vulkan-buffer-offset-carry.patch, after it (steelbrain/metal2vulkan PR #22, merged
+  upstream as 0c6981dd: a biased buffer offset that overflows an address's low word carries
+  into its high word instead of wrapping: the GPU read 4 GiB below its buffer and the Vulkan device
+  was lost, a black screen on Radeon cards; WSM issue #172).
+reims-vgpu-headless-mode.patch, applied to reims-vgpu (a display without a window offers the
+  size REIMS_VGPU_HEADLESS_MODE=<width>x<height> gives instead of a fixed 1920x1080, so the
+  Mac screen size WSM's Settings chooses reaches macOS; WSM issue #165).
 
 reims-ctl (cargo install from reims-vgpu 3731afd): reims-ctl-windows-arm64-tcg.patch
 (Windows on arm64 runs the x86-64 guest on TCG; REIMS_ACCEL=tcg asks for TCG anywhere).

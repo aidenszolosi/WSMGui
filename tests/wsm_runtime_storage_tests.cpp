@@ -54,6 +54,30 @@ int main() {
         fs::remove_all(external);
         break;
     }
+    // #148: the selected folder disappears (drive removed or reformatted). Startup must replace
+    // the dangling links with local folders instead of crashing, and keep the old data alone.
+    if (!wsm::runtime::repair_runtime_storage(root).empty()) return 15;   // healthy links stay
+    const auto lost_root = base / "lost-app", lost = base / "lost-drive";
+    if (!wsm::runtime::select_runtime_storage(lost_root, lost, error)) { std::cerr << error << '\n'; return 16; }
+    fs::rename(lost, base / "lost-drive-elsewhere");
+    fs::create_directories(lost);   // the drive is back, but read-only: simulate with a file in the way
+    std::ofstream(lost / "vms") << "not a folder";
+    const auto notice = wsm::runtime::repair_runtime_storage(lost_root);
+    if (notice.empty()) return 17;
+    for (auto suffix : {"runtime/reims-ctl/vms", "runtime/reims-ctl/installers", "cache/tmp"}) {
+        const auto attrs = GetFileAttributesW((lost_root / suffix).c_str());
+        // installers/tmp were made again in the returned folder, vms couldn't be: a local folder.
+        if (attrs == INVALID_FILE_ATTRIBUTES || !fs::is_directory(lost_root / suffix)) return 18;
+    }
+    if (GetFileAttributesW((lost_root / "runtime/reims-ctl/vms").c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) return 19;
+    if (fs::exists(lost_root / "runtime/config/storage-path.txt")) return 20;
+    if (!fs::exists(base / "lost-drive-elsewhere")) return 21;
+    // Back to the default location: refused while a runtime's files are there, done when empty.
+    if (wsm::runtime::reset_runtime_storage(root, error)) return 22;
+    if (!fs::exists(target / "vms/disk-test.txt")) return 23;
+    if (!wsm::runtime::reset_runtime_storage(lost_root, error)) { std::cerr << error << '\n'; return 24; }
+    for (auto suffix : {"runtime/reims-ctl/vms", "runtime/reims-ctl/installers", "cache/tmp"})
+        if (GetFileAttributesW((lost_root / suffix).c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) return 25;
     // Delete the test junctions themselves before recursively cleaning this verified unique test directory.
     for (auto suffix : {"runtime/reims-ctl/vms", "runtime/reims-ctl/installers", "cache/tmp"})
         if (!RemoveDirectoryW((root / suffix).c_str())) return 8;

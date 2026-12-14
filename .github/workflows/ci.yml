@@ -45,7 +45,7 @@ jobs:
           $gitRoot = Split-Path (Split-Path (Get-Command git).Source -Parent) -Parent
           $bash = Join-Path $gitRoot 'bin/bash.exe'
           if (!(Test-Path -LiteralPath $bash)) { throw "Git Bash is missing at $bash." }
-          cmake -S . -B build/ci -G "$env:WSM_GENERATOR" -A x64 "-DWSM_DESKTOP_TEST_BASH=$bash"
+          cmake -S . -B build/ci -G "$env:WSM_GENERATOR" -A x64 "-DWSM_DESKTOP_TEST_BASH=$bash" "-DWSM_TEST_BASH=$bash"
       - name: Build native targets
         run: cmake --build build/ci --config Release --parallel
       - name: Run headless tests

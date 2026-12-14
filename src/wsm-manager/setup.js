@@ -111,11 +111,30 @@ const VIEWS = {
       <div id="drive-speed"></div>
       <p class="fine" id="storage-path"></p>
       <button class="btn quiet" id="choose-storage" type="button">Choose storage location…</button>
+      ${e.storage_custom ? `<button class="btn quiet" id="default-storage" type="button">Use default location</button>` : ""}
+      ${reuse ? "" : `<button class="btn quiet" id="choose-installer" type="button" title="A macOS offline installer WSM downloaded before, on this PC or another one">Use an installer I already have…</button>`}
       <p class="lede">Takes about ${e.minutes || 45} minutes. Keep using your PC meanwhile; keep it plugged in and awake.</p>
       <p class="fine">By selecting Install you agree to Apple's
         <a href="https://www.apple.com/legal/sla/" target="_blank" rel="noopener">macOS Software License Agreement</a>.
         WSM downloads macOS directly from Apple and never redistributes it.</p>`;
     document.getElementById("storage-path").textContent = `Runtime storage: ${e.storage_path || e.drive || "Default location"}`;
+    if (e.storage_notice) {
+      const box = document.createElement("div"); box.className = "warn";
+      box.textContent = e.storage_notice;
+      document.getElementById("drive-speed").appendChild(box);
+    }
+    const defaultStorage = document.getElementById("default-storage");
+    if (defaultStorage) defaultStorage.onclick = async (event) => {
+      event.currentTarget.disabled = true;
+      const result = await api("/api/setup/storage/reset", { method: "POST" });
+      if (result.ok) { S.env = null; await go("review"); }
+      else {
+        event.currentTarget.disabled = false;
+        let error = document.getElementById("storage-error");
+        if (!error) { error = document.createElement("p"); error.id = "storage-error"; error.className = "err"; pane.appendChild(error); }
+        error.textContent = result.error || "WSM couldn't change its storage location.";
+      }
+    };
     if (e.drive_kind === "hdd" || e.drive_kind === "usb") {
       // macOS installs and runs from many small reads and writes: on a hard disk or USB drive
       // setup takes about twice as long and apps open far slower afterwards.
@@ -126,6 +145,18 @@ const VIEWS = {
                       : " An SSD with enough free space makes setup and macOS much faster.");
       document.getElementById("drive-speed").appendChild(box);
     }
+    const chooseInstaller = document.getElementById("choose-installer");
+    if (chooseInstaller) chooseInstaller.onclick = async (event) => {
+      event.currentTarget.disabled = true;
+      const result = await api("/api/setup/installer", { method: "POST" });
+      if (result.ok) { S.env = null; await go("review"); return; }
+      event.currentTarget.disabled = false;
+      if (result.error) {
+        let error = document.getElementById("storage-error");
+        if (!error) { error = document.createElement("p"); error.id = "storage-error"; error.className = "err"; pane.appendChild(error); }
+        error.textContent = result.error;
+      }
+    };
     document.getElementById("choose-storage").onclick = async (event) => {
       event.currentTarget.disabled = true;
       const result = await api("/api/setup/storage", { method: "POST" });

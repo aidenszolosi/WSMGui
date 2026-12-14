@@ -45,7 +45,7 @@ foreach ($exe in 'wsm.exe', 'wsmd.exe', 'WsmManager.exe', 'wsmlaunch.exe') {
     Copy-Item $p "$stage\bin\" -Force
 }
 Copy-Dir (Join-Path $root 'src\wsm-manager') "$stage\ui"
-foreach ($d in 'agent', 'provision') {
+foreach ($d in 'agent', 'provision', 'macos27') {
     Copy-Dir (Join-Path $root "src\wsm-guest\$d") "$stage\src\wsm-guest\$d"
 }
 

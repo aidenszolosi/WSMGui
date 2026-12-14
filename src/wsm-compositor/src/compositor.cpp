@@ -41,8 +41,46 @@ constexpr UINT WM_WSM_QUIT             = WM_APP + 3;
 constexpr UINT WM_WSM_RESCALE          = WM_APP + 4;   // UI scale changed: re-place every window
 constexpr UINT WM_WSM_FULLSCREEN       = WM_APP + 5;   // wParam window id, lParam 1 = on (set_fullscreen)
 constexpr UINT WM_WSM_DESKTOP          = WM_APP + 6;
+constexpr UINT WM_WSM_DESKTOP_CURSOR   = WM_APP + 7;
 constexpr UINT IDM_DESKTOP_FULLSCREEN = 0x7100;
 constexpr UINT IDM_DESKTOP_NATIVE_PIXELS = 0x7110;
+
+struct DesktopCursorShape {
+    uint16_t width;
+    uint16_t height;
+    uint16_t hot_x;
+    uint16_t hot_y;
+    const std::vector<uint8_t>& bgra;
+};
+
+HCURSOR create_desktop_cursor(const DesktopCursorShape& shape) {
+    if (!shape.width || !shape.height || shape.width > 256 || shape.height > 256 ||
+        shape.hot_x >= shape.width || shape.hot_y >= shape.height ||
+        shape.bgra.size() != static_cast<size_t>(shape.width) * shape.height * 4) return nullptr;
+    bool visible = false;
+    for (size_t i = 3; i < shape.bgra.size(); i += 4) visible |= shape.bgra[i] != 0;
+    if (!visible) return nullptr;
+
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(info.bmiHeader);
+    info.bmiHeader.biWidth = shape.width;
+    info.bmiHeader.biHeight = -static_cast<LONG>(shape.height);
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    void* raw = nullptr;
+    const HBITMAP color = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &raw, nullptr, 0);
+    if (!color) return nullptr;
+    std::memcpy(raw, shape.bgra.data(), shape.bgra.size());
+    const auto mask_stride = (static_cast<size_t>(shape.width) + 15) / 16 * 2;
+    const std::vector<uint8_t> mask_bytes(mask_stride * shape.height, 0);
+    const HBITMAP mask = CreateBitmap(shape.width, shape.height, 1, 1, mask_bytes.data());
+    ICONINFO icon{FALSE, shape.hot_x, shape.hot_y, mask, color};
+    const HCURSOR cursor = mask ? CreateIconIndirect(&icon) : nullptr;
+    if (mask) DeleteObject(mask);
+    DeleteObject(color);
+    return cursor;
+}
 
 std::wstring utf8_to_wide(const std::string& s) {
     if (s.empty()) return {};
@@ -170,6 +208,7 @@ struct RootlessCompositor::Impl {
     std::atomic<float> drawn_scale{1.0f};  // the scale the open windows are laid out with
     std::atomic<float> frame_density{1.0f}; // frame pixels per runtime point
     std::unordered_map<uint64_t, std::unique_ptr<WindowEntry>> windows;
+    HCURSOR desktop_cursor = nullptr; // window thread
     std::unordered_map<HWND, uint64_t> hwnd_to_id;
 
     bool init_d3d_and_dcomp(std::string& err) {
@@ -460,6 +499,29 @@ struct RootlessCompositor::Impl {
                 self->handle_create_or_update(p);
                 std::lock_guard<std::recursive_mutex> lock(self->mutex);
                 return self->windows.count(p.desc.window_id) != 0;
+            } else if (msg == WM_WSM_DESKTOP_CURSOR) {
+                const auto& shape = *reinterpret_cast<const DesktopCursorShape*>(lParam);
+                const auto previous = self->desktop_cursor;
+                self->desktop_cursor = create_desktop_cursor(shape);
+                POINT pointer{};
+                if (GetCursorPos(&pointer)) {
+                    const auto hovered = WindowFromPoint(pointer);
+                    std::lock_guard<std::recursive_mutex> lock(self->mutex);
+                    const auto it = self->hwnd_to_id.find(hovered);
+                    if (it != self->hwnd_to_id.end() && self->windows.at(it->second)->desktop) {
+                        RECT client{};
+                        GetClientRect(hovered, &client);
+                        ScreenToClient(hovered, &pointer);
+                        if (PtInRect(&client, pointer)) {
+                            SendMessageW(hovered, WM_SETCURSOR, reinterpret_cast<WPARAM>(hovered), HTCLIENT);
+                        }
+                    }
+                }
+                if (previous) {
+                    if (GetCursor() == previous) SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+                    DestroyCursor(previous);
+                }
+                return 0;
             } else if (msg == WM_WSM_DESTROY) {
                 uint64_t wid = static_cast<uint64_t>(wParam);
                 self->handle_destroy(wid);
@@ -507,6 +569,16 @@ struct RootlessCompositor::Impl {
         if (wid == 0) return DefWindowProcW(hwnd, msg, wParam, lParam);
 
         switch (msg) {
+            case WM_SETCURSOR:
+                if (desktop && LOWORD(lParam) == HTCLIENT) {
+                    POINT pointer{};
+                    GetCursorPos(&pointer);
+                    ScreenToClient(hwnd, &pointer);
+                    const bool over_guest = self->map_point(wid, pointer.x, pointer.y);
+                    SetCursor(over_guest && self->desktop_cursor ? self->desktop_cursor : LoadCursorW(nullptr, IDC_ARROW));
+                    return TRUE;
+                }
+                break;
             case WM_DPICHANGED:
                 if (desktop) {
                     const auto& rect = *reinterpret_cast<const RECT*>(lParam);
@@ -1095,6 +1167,11 @@ bool RootlessCompositor::start(InputCallbacks callbacks, std::string& err) {
         }
         impl_->windows.clear();
         impl_->hwnd_to_id.clear();
+        if (impl_->desktop_cursor) {
+            if (GetCursor() == impl_->desktop_cursor) SetCursor(wc.hCursor);
+            DestroyCursor(impl_->desktop_cursor);
+            impl_->desktop_cursor = nullptr;
+        }
         if (impl_->control_hwnd) {
             DestroyWindow(impl_->control_hwnd);
             impl_->control_hwnd = nullptr;
@@ -1143,6 +1220,13 @@ bool RootlessCompositor::create_or_update_desktop(uint64_t window_id, const std:
     desc.visible = 1;
     const CreateUpdatePayload payload{desc, title, true, activate, clear_frame};
     return SendMessageW(impl_->control_hwnd, WM_WSM_DESKTOP, 0, reinterpret_cast<LPARAM>(&payload)) != 0;
+}
+
+void RootlessCompositor::set_desktop_cursor(uint16_t width, uint16_t height, uint16_t hot_x, uint16_t hot_y,
+                                           const std::vector<uint8_t>& bgra) {
+    if (!impl_->running.load() || !impl_->control_hwnd) return;
+    const DesktopCursorShape shape{width, height, hot_x, hot_y, bgra};
+    SendMessageW(impl_->control_hwnd, WM_WSM_DESKTOP_CURSOR, 0, reinterpret_cast<LPARAM>(&shape));
 }
 
 bool RootlessCompositor::destroy_window(uint64_t window_id) {
@@ -1267,7 +1351,14 @@ bool RootlessCompositor::set_window_identity(uint64_t window_id, const std::stri
         if (SUCCEEDED(SHGetPropertyStoreForWindow(hwnd, IID_PPV_ARGS(&props)))) {
             PROPVARIANT pv;
             // The relaunch properties go first, all three together, then the ID they belong to.
-            if (!relaunch_command.empty() && !display_name.empty() && !icon_path.empty()) {
+            // Without the app's own icon the relaunch command's program (wsmlaunch.exe, WSM's icon) stands
+            // in: a window with no relaunch command pins wsmd.exe itself to the taskbar (#202).
+            std::string relaunch_icon = icon_path.empty() ? std::string() : icon_path + ",0";
+            if (relaunch_icon.empty() && relaunch_command.size() > 2 && relaunch_command[0] == '"') {
+                const size_t end = relaunch_command.find('"', 1);
+                if (end != std::string::npos) relaunch_icon = relaunch_command.substr(1, end - 1) + ",0";
+            }
+            if (!relaunch_command.empty() && !display_name.empty() && !relaunch_icon.empty()) {
                 auto set = [&](const PROPERTYKEY& key, const std::string& value) {
                     PROPVARIANT v;
                     std::wstring w = utf8_to_wide(value);
@@ -1278,7 +1369,7 @@ bool RootlessCompositor::set_window_identity(uint64_t window_id, const std::stri
                 };
                 set(PKEY_AppUserModel_RelaunchCommand, relaunch_command);
                 set(PKEY_AppUserModel_RelaunchDisplayNameResource, display_name);
-                set(PKEY_AppUserModel_RelaunchIconResource, icon_path + ",0");
+                set(PKEY_AppUserModel_RelaunchIconResource, relaunch_icon);
             }
             std::wstring id = utf8_to_wide(app_user_model_id);
             if (SUCCEEDED(InitPropVariantFromString(id.c_str(), &pv))) {

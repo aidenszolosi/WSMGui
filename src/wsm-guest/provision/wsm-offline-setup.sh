@@ -8,9 +8,10 @@ set -eu
 P=${1:?payload dir}
 log() { echo "wsm-setup: $*"; }
 
-# The Data volume: the APFS volume with the Data role on the internal disk.
-D=
-for v in /Volumes/*; do
+# The Data volume: the APFS volume with the Data role on the internal disk. WSM_DATA_VOLUME names
+# it outright when there are two systems on the disk (macOS 27 is prepared from inside 26).
+D=${WSM_DATA_VOLUME:-}
+[ -n "$D" ] || for v in /Volumes/*; do
     case "$v" in */Installer|*/RECOVERY|*/WSMPAYLOAD) continue ;; esac
     if diskutil info "$v" 2>/dev/null | grep -q "APFS Volume Role: *Data"; then D=$v; fi
     if [ -z "$D" ] && [ -d "$v - Data/private/var" ]; then D="$v - Data"; fi

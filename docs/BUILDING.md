@@ -15,7 +15,7 @@ For Visual Studio 2026, use CMake 4.2 or newer and generator `Visual Studio 18 2
 
 CMake discovers Git Bash at the common Git for Windows path. For a custom Git install, pass `-DWSM_DESKTOP_TEST_BASH=C:/path/to/Git/bin/bash.exe` as one quoted argument. The storage test skips on volumes below the product's 59.7 GB free-space requirement. To exercise it, configure `WSM_STORAGE_TEST_WORKDIR` to an existing scratch directory on a volume with enough space.
 
-Build outputs are under build/native/bin/Release. For the existing upstream installer pipeline, see [the packaging script](../packaging/build-release.ps1) and [pinned sources and notices](UPSTREAM.md). The experimental build is supplied as a host overlay for a completed v0.2.6 runtime.
+Build outputs are under build/native/bin/Release. For the existing upstream installer pipeline, see [the packaging script](../packaging/build-release.ps1) and [pinned sources and notices](UPSTREAM.md). Build this source against a test copy of a completed WSM v0.2.7 runtime. Its patched runtime binaries provide the headless resolution and Radeon fixes. Published 0.2.6 preview archives use the separate [preview instructions](PREVIEW.md).
 
 ## Prepare an isolated runtime copy
 
@@ -45,15 +45,23 @@ foreach ($exe in 'wsmd.exe','wsmlaunch.exe','WsmManager.exe') {
     Copy-Item -LiteralPath (Join-Path $release $exe) -Destination (Join-Path $env:WSM_ROOT 'bin') -Force
 }
 Copy-Item -Path 'src/wsm-manager/*' -Destination $ui -Recurse -Force
-Copy-Item -LiteralPath 'src/wsm-guest/agent/wsm-desktop-profile.sh' -Destination $agent -Force
+Copy-Item -LiteralPath 'src/wsm-guest/agent/wsm-desktop-profile.sh','src/wsm-guest/agent/wsm-ctrl-as-command.sh' -Destination $agent -Force
+Copy-Item -LiteralPath 'src/wsm-guest/macos27' -Destination (Split-Path -Parent $agent) -Recurse -Force
 & "$env:WSM_ROOT\bin\WsmManager.exe"
 ~~~
 
-Click **Open Desktop**. F11 toggles fullscreen. Ctrl+Alt+Esc exits fullscreen and releases held input. The title bar's system menu selects native pixel scaling. Closing the desktop window keeps the guest running. Use the Manager power controls to suspend or shut down.
+Click **Open Desktop**. Native Reims uses its SDL window and follows the guest cursor. If WSM switches to compatible graphics, WSMGui uses the RFB viewer. In RFB, **F11** toggles fullscreen, **Ctrl+Alt+Esc** releases input and exits fullscreen, and the window menu offers native pixel scaling. Closing the native Reims window can prompt for VM power-off. Use Manager for a normal guest shutdown.
 
-The optional file runtime/config/display-mode accepts seamless. Desktop is the default. The optional file runtime/config/desktop-keyboard accepts mac-native. Windows-friendly Ctrl-to-Command mapping is the default. Use ASCII or UTF-8 without a BOM and restart the test daemon after editing.
+Set the optional file `runtime/config/display-mode` to `seamless` for individual app windows, or `runtime/config/desktop-renderer` to `rfb` to use RFB in Desktop mode. The `runtime/config/desktop-keyboard` value `mac-native` changes the RFB modifier policy. Write these settings as ASCII or UTF-8 without a BOM and restart the test daemon and guest to switch modes.
 
-Support for migrating releases before v0.2.6, incomplete setup, or third-party runtime packages remains unverified.
+With Manager open, run the source launcher from PowerShell. It checks the local daemon belongs to the selected test root. On a cold start it requests 8 vCPUs, 8 GiB, and 2560×1440 and uses a smaller CPU or memory default when the host limit is lower. Save guest work before using `Restart` or `Stop`.
+
+~~~powershell
+./scripts/wsmctl.ps1 Start -Root $env:WSM_ROOT
+./scripts/wsmctl.ps1 Restart -Root $env:WSM_ROOT -Vcpus 8 -MemoryGiB 8
+~~~
+
+In Native Reims, macOS handles modifier keys. To use Ctrl as Command, transfer `src/wsm-guest/agent/wsm-ctrl-as-command.sh` to the guest and run `sh wsm-ctrl-as-command.sh enable` as the active macOS user. The helper applies to the QEMU USB Keyboard at login. Run it with `disable` to remove its mapping.
 
 ## Rollback
 

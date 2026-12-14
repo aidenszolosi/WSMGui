@@ -21,7 +21,8 @@ namespace wsm::runtime {
 class WindowStreamer {
 public:
     WindowStreamer(compositor::RootlessCompositor& compositor, std::string wsm_root,
-                   bool desktop_mode = false, bool mac_native_keys = false, uint16_t framebuffer_port = kVncPort);
+                   bool desktop_mode = false, bool mac_native_keys = false,
+                   uint16_t framebuffer_port = kVncPort);
     ~WindowStreamer();
 
     void start();
@@ -78,6 +79,7 @@ public:
     static constexpr uint16_t kVncPort = 5915;
     bool vnc_live() const noexcept { return vnc_live_.load(); }
     bool desktop_mode() const noexcept { return desktop_mode_; }
+    void close_desktop();
     std::string desktop_metrics_json();
     bool open_desktop();
     void set_desktop_input_paused(bool paused) noexcept { desktop_input_paused_.store(paused); }
@@ -183,6 +185,7 @@ private:
     std::atomic<bool> desktop_frame_ready_{false};
     std::atomic<bool> desktop_input_paused_{false};
     std::atomic<uint64_t> desktop_present_retries_{0};
+    std::atomic<uint64_t> desktop_cursor_updates_{0};
     std::atomic<int64_t> desktop_rfb_to_present_ms_{-1};
     std::atomic<int64_t> desktop_last_present_ms_{0};
     std::atomic<int64_t> desktop_input_ack_ms_{0};
